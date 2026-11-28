@@ -3,10 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 DEFAULT_EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-# luna is the cheap tier of the gpt-5.6 family: $0.20/$1.20 per 1M tokens
+# gpt-6-luna is the cheapest current model: $0.10/$0.50 per 1M tokens
 # short-context, and it takes images, so it is the default for both jobs.
-DEFAULT_SUMMARIZER_MODEL = "gpt-5.6-luna"
-DEFAULT_IMAGE_MODEL = "gpt-5.6-luna"
+DEFAULT_SUMMARIZER_MODEL = "gpt-6-luna"
+DEFAULT_IMAGE_MODEL = "gpt-6-luna"
 DEFAULT_TRANSCRIBE_MODEL = "whisper-1"
 DEFAULT_OCR_MODEL = "mistral-ocr-latest"
 
@@ -16,6 +16,10 @@ class Config:
     # chunking
     chunk_size: int = 512
     overlap: float = 0.1
+
+    # spreadsheets: describe each run of rows with the summarizer (billed), or
+    # index the row text as its own description (free)
+    sheet_summarize: bool = False
 
     # ocr
     ocr_model: str = DEFAULT_OCR_MODEL

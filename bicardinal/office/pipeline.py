@@ -99,11 +99,11 @@ def build_chunks(
 
     if (
         extracted.prebuilt_descriptions is not None
-    ):  # image: one chunk/segment, vision wrote the description
+    ):  # image or spreadsheet: one chunk per segment, described already
         raw_texts = extracted.segments
         descriptions = extracted.prebuilt_descriptions
         progress("describe", len(raw_texts), len(raw_texts))
-    else:  # text/docx/pdf/audio: window each segment, then summarize
+    else:  # text/docx/pdf/audio, or a summarized sheet: window, then summarize
         raw_texts = chunk_segments(extracted.segments, config=config)
         descriptions, desc_usage, desc_errors = summarizer.describe(
             raw_texts, on_tick=lambda d, t: progress("describe", d, t)

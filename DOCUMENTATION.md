@@ -1,7 +1,7 @@
 # bicardinal
 
 bicardinal is a multimodal retrieval engine. You give it files (PDF, Word
-documents, images, audio, or plain text). It extracts their contents,
+documents, spreadsheets, images, audio, or plain text). It extracts their contents,
 summarizes each piece, turns the summaries into vectors, and stores them in a
 searchable index. You then run text queries and get back the most relevant
 pieces of content across every file you added.
@@ -34,8 +34,8 @@ When you add a file, bicardinal runs these steps:
 1. Detect the file type from its bytes.
 2. Extract text. PDFs go through optical character recognition, images go
    through a vision model that writes a description and transcribes any text,
-   audio goes through speech transcription, and Word and plain text files are
-   read directly.
+   audio goes through speech transcription, and Word, spreadsheet and plain
+   text files are read directly.
 3. Split the extracted text into overlapping chunks sized by token count.
 4. Generate a short description (summary) for each chunk.
 5. Create a vector for each chunk by embedding its description.
@@ -89,16 +89,17 @@ Which service is used for which step:
 
 | Step | Service | Always needed |
 | --- | --- | --- |
-| Plain text and Word extraction | None, runs locally | No external call |
+| Plain text, Word and spreadsheet extraction | None, runs locally | No external call |
 | PDF text extraction | Mistral OCR | When ingesting PDFs |
 | Image description and transcription | OpenAI vision | When ingesting images |
 | Audio transcription | OpenAI transcription | When ingesting audio |
-| Chunk descriptions (summaries) | OpenAI | When ingesting text, Word, PDF, or audio |
+| Chunk descriptions (summaries) | OpenAI | When ingesting text, Word, PDF, or audio, and spreadsheets with `sheet_summarize` on |
 | Embeddings | sentence-transformers (local) by default, or Voyage AI | Always |
 
 Note that ingesting any text based file (plain text, Word, PDF, audio) calls the
 summarizer, so an OpenAI key is needed for those. Images do not call the
-summarizer because the vision model already produces a description. The default
+summarizer because the vision model already produces a description, and
+spreadsheets do not call it unless `sheet_summarize` is on. The default
 embedding model runs locally and needs no key; it is downloaded on first use.
 
 ## Supported file types
@@ -110,9 +111,15 @@ extension.
 | --- | --- |
 | Text | any `text/*` content, for example `.txt` |
 | Word | `.docx` |
+| Spreadsheet | `.xlsx`, `.xlsm`, and delimited text such as `.csv` or `.tsv` |
 | PDF | `.pdf` |
 | Image | PNG, JPEG, WebP, GIF |
 | Audio | MP3, WAV, M4A or MP4 audio, OGG, FLAC |
+
+Spreadsheets are read as rows rather than as running text; see
+[Index a spreadsheet](#index-a-spreadsheet). Delimited text is recognised when
+its opening lines all split into the same number of fields, two or more;
+anything else stays plain text. The old binary `.xls` format is not supported.
 
 A file whose type is not in this list raises `UnsupportedFileType`. A file with
 zero bytes raises `EmptyFile`.
@@ -318,7 +325,7 @@ not one long-context call, and pricing them as a total would roughly double the
 input charge.
 
 **Cache reads and cache writes.** Cached input tokens are billed at up to 90%
-off. Cache *writes* go the other way: on the gpt-5.6 family they cost 1.25x the
+off. Cache *writes* go the other way: on the gpt-5.6 and gpt-6 families they cost 1.25x the
 uncached input rate, where earlier families wrote to cache for free. Reads and
 writes are disjoint slices of the input count, never additions to it, so a
 request's input is billed as reads at the cached rate, writes at the write
@@ -392,6 +399,50 @@ A PDF yields one piece per page batch, every other type one piece. A piece
 that fails raises `ExtractionError` carrying only its own usage; what was
 yielded before is yours. `ingest_prepared` costs nothing beyond embedding,
 which is local, and stages the file for `finalize` exactly as `ingest` does.
+
+### Index a spreadsheet
+
+A workbook or a CSV file is ingested like any other file. It is read as rows,
+not as running text, so a chunk never cuts a row in half and never loses the
+headers that give its values meaning. Each chunk is a run of consecutive rows
+of one sheet, as many as fit in `chunk_size`, opened by the sheet's name and
+the rows it covers, with every value labelled by its column:
+
+```text
+[Sheet: Sales] rows 4-7 Quarterly sales report
+Date: 2026-03-01 | Customer: Kaveh Trading | Amount: 4200000 | Status: paid
+Date: 2026-03-02 | Customer: Shiraz Co | Amount: 1850000 | Status: due
+```
+
+```python
+col.ingest("sales.xlsx", Path("sales.xlsx").read_bytes())
+col.finalize()
+col.search("what did Kaveh Trading pay in March", k=3)
+```
+
+By default no model is called: each chunk's rows are embedded as its own
+description, so a spreadsheet costs only the embedding. Set
+`Config(sheet_summarize=True)` to have the summarizer describe each run of
+rows as it does for text, billed like text.
+
+How a sheet is read:
+
+- The header is the first row that fills at least half the width of the
+  table, looked for among the first ten rows, so a title or a note above the
+  table is skipped as the header and carried in every chunk's opening line
+  instead. A column with no header is labelled by its letter, `A`, `B`, ...
+- Values are what Excel last calculated. A formula with no stored result, as
+  in a workbook written by a script and never opened in Excel, shows its
+  formula, for example `=SUM(C4:C63)`.
+- A merged range gives its value to every cell it covers.
+- Hidden sheets are skipped. Empty rows and empty cells are left out.
+- Dates are written as `2026-03-01`, whole numbers without a decimal point.
+- A single row too long for one chunk is split into pieces, each opened by
+  the same sheet and row line.
+
+Search finds rows; it does not compute over them. A question such as the
+total of a column needs every row, and a search returns only the closest
+few.
 
 ### Use Voyage AI embeddings instead of the local model
 
@@ -470,7 +521,8 @@ extract_batches(data, *, start=0) -> Iterator[ExtractBatch]
 
 Extract in pieces, yielding each as it lands. A PDF yields one `ExtractBatch`
 per page batch, every other type one. Each carries `index`, `total`,
-`segments`, its own `usage`, and for an image `descriptions`. A piece that
+`segments`, its own `usage`, and `descriptions` when the type comes described: an
+image, and a spreadsheet unless `sheet_summarize` is on. A piece that
 fails raises `ExtractionError` with only that piece's usage. `start` skips
 pieces already held.
 
@@ -754,12 +806,18 @@ Chunking:
 | `chunk_size` | int | `512` | Maximum size of each chunk, measured in tokens. |
 | `overlap` | float | `0.1` | Fraction of overlap between neighboring chunks, from 0 up to but not including 1. |
 
+Spreadsheets:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `sheet_summarize` | bool | `False` | Describe each run of spreadsheet rows with the summarizer, billed like text. Off, the rows are embedded as their own description and no model is called. |
+
 Extraction models:
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `ocr_model` | str | `"mistral-ocr-latest"` | Model used to read PDFs. |
-| `image_model` | str | `"gpt-5.6-luna"` | Vision model used to describe and transcribe images. |
+| `image_model` | str | `"gpt-6-luna"` | Vision model used to describe and transcribe images. |
 | `transcribe_model` | str | `"whisper-1"` | Model used to transcribe audio. |
 
 Embeddings:
@@ -786,7 +844,7 @@ Summaries:
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `summarizer_model` | str | `"gpt-5.6-luna"` | Model used to describe each chunk. |
+| `summarizer_model` | str | `"gpt-6-luna"` | Model used to describe each chunk. |
 | `summarizer_max_concurrency` | int | `8` | How many descriptions are requested in parallel. |
 | `summarizer_reasoning_effort` | str | `"medium"` | Reasoning effort passed to the summarizer model. Reasoning tokens are billed as output, so lowering this lowers the cost per chunk. |
 
@@ -897,7 +955,7 @@ Flat totals are available for reporting:
 | `image_input_tokens` | int | Tokens sent to the image model. |
 | `image_output_tokens` | int | Tokens returned by the image model. |
 | `cached_input_tokens` | int | Input tokens served from cache, across all models. A subset of the input totals, not an addition to them. |
-| `cache_write_tokens` | int | Input tokens written to cache. Also a subset of the input totals. Billed at 1.25x the input rate on the gpt-5.6 family, and free on earlier ones. |
+| `cache_write_tokens` | int | Input tokens written to cache. Also a subset of the input totals. Billed at 1.25x the input rate on the gpt-5.6 and gpt-6 families, and free on earlier ones. |
 | `reasoning_tokens` | int | Reasoning tokens, across all models. Already counted inside the output totals. |
 | `embedding_tokens` | int | Tokens sent to a hosted embedding model. |
 | `audio_seconds` | float | Seconds of audio transcribed. |
@@ -937,7 +995,8 @@ a `Decimal`.
 
 #### Modality
 
-An enumeration of the file kinds: `TEXT`, `DOCX`, `PDF`, `IMAGE`, `AUDIO`.
+An enumeration of the file kinds: `TEXT`, `DOCX`, `PDF`, `IMAGE`, `AUDIO`,
+`SHEET`.
 
 ### Exceptions
 

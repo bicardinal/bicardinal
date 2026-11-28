@@ -137,6 +137,13 @@ def _tiered(short: TokenRate, long: TokenRate) -> ModelRate:
 # --------------------------------------------------------------------------
 TOKEN_RATES: dict[tuple[str, str], ModelRate] = {
     # -- standard ----------------------------------------------------------
+    # The 6.x models bill a cache read at 5% of input (gpt-6-luna at 10%) and
+    # a 30-minute cache write at 1.25x input. No long row is published here;
+    # ModelRate derives it from the 2x/1.5x rule.
+    (STANDARD, "gpt-6.2-astra"): ModelRate(_rate("8.00", "40.00", "0.40", "10.00")),
+    (STANDARD, "gpt-6.2-sol"): ModelRate(_rate("2.00", "10.00", "0.10", "2.50")),
+    (STANDARD, "gpt-6.1-terra"): ModelRate(_rate("1.00", "5.00", "0.05", "1.25")),
+    (STANDARD, "gpt-6-luna"): ModelRate(_rate("0.10", "0.50", "0.01", "0.125")),
     # The gpt-5.6 family is the first to charge for cache writes, at 1.25x the
     # uncached input rate. Older families write to cache for free, which is
     # what a `None` cache_write below means.
@@ -184,6 +191,10 @@ TOKEN_RATES: dict[tuple[str, str], ModelRate] = {
     # -- flex --------------------------------------------------------------
     # The flex table prints no long-context column; ModelRate derives one from
     # the 2x/1.5x rule so a >272K flex call is never under-counted.
+    # gpt-6.2-astra and gpt-6.2-sol are not offered flex, so they have no row
+    # here: a flex call to either fails to price rather than pricing wrong.
+    (FLEX, "gpt-6.1-terra"): ModelRate(_rate("0.50", "2.50", "0.025", "0.625")),
+    (FLEX, "gpt-6-luna"): ModelRate(_rate("0.05", "0.25", "0.005", "0.0625")),
     (FLEX, "gpt-5.6-sol"): ModelRate(_rate("2.50", "15.00", "0.25", "3.125")),
     (FLEX, "gpt-5.6-terra"): ModelRate(_rate("1.00", "6.00", "0.10", "1.25")),
     (FLEX, "gpt-5.6-luna"): ModelRate(_rate("0.10", "0.60", "0.01", "0.125")),

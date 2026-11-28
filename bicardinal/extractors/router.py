@@ -7,10 +7,16 @@ from ..office.exceptions import UnsupportedFileType
 from ..office.types import Modality
 from .base import Extractor
 from .base import ExtractResult
+from .sheet import is_workbook
+from .sheet import looks_like_csv
+from .text import decode_text
 
 MIME_TO_MODALITY: dict[str, Modality] = {
     "application/pdf": Modality.PDF,
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": Modality.DOCX,
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": Modality.SHEET,
+    "application/vnd.ms-excel.sheet.macroEnabled.12": Modality.SHEET,
+    "text/csv": Modality.SHEET,
     "image/png": Modality.IMAGE,
     "image/jpeg": Modality.IMAGE,
     "image/webp": Modality.IMAGE,
@@ -27,6 +33,9 @@ MIME_TO_MODALITY: dict[str, Modality] = {
 MIME_TO_EXTENSION: dict[str, str] = {
     "application/pdf": ".pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-excel.sheet.macroEnabled.12": ".xlsm",
+    "text/csv": ".csv",
     "text/plain": ".txt",
     "image/png": ".png",
     "image/jpeg": ".jpg",
@@ -42,6 +51,9 @@ MIME_TO_EXTENSION: dict[str, str] = {
 }
 
 
+_ZIP_MIMES = {"application/zip", "application/x-zip-compressed", "application/octet-stream"}
+
+
 class Router:
     def __init__(self, extractors: dict[Modality, Extractor]) -> None:
         self._extractors = extractors
@@ -51,6 +63,12 @@ class Router:
             raise EmptyFile("empty input")
         mime = magic.from_buffer(data, mime=True)
         modality = MIME_TO_MODALITY.get(mime)
+        if modality is None and mime in _ZIP_MIMES and is_workbook(data):
+            # libmagic names some workbooks by their container alone.
+            mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            modality = Modality.SHEET
+        if modality is None and mime == "text/plain" and looks_like_csv(decode_text(data[:65536])):
+            mime, modality = "text/csv", Modality.SHEET
         if modality is None and mime.startswith("text/"):
             modality = Modality.TEXT  # any text/* -> plain text extractor
         if modality is None:

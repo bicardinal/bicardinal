@@ -16,7 +16,7 @@ from bicardinal.office.pricing import token_usage
 from bicardinal.office.types import TokenKey
 from bicardinal.office.types import Usage
 
-LUNA = "gpt-5.6-luna"
+LUNA = "gpt-5.6-luna"  # the arithmetic below is worked at its rates
 
 
 class _Details:
@@ -71,8 +71,8 @@ def _tokens(
 
 def test_luna_is_the_default_model():
     config = Config()
-    assert config.summarizer_model == LUNA
-    assert config.image_model == LUNA
+    assert config.summarizer_model == "gpt-6-luna"
+    assert config.image_model == "gpt-6-luna"
 
 
 # -- short vs long context -------------------------------------------------
@@ -354,12 +354,36 @@ def test_cache_write_rates_are_1_25x_input():
     assert checked >= 6
 
 
-def test_only_the_gpt_5_6_family_charges_for_cache_writes():
+def test_only_the_gpt_5_6_and_6_families_charge_for_cache_writes():
     from bicardinal.office.pricing import TOKEN_RATES
 
     for (tier, model), rate in TOKEN_RATES.items():
         charges = rate.short.cache_write is not None
-        assert charges == model.startswith("gpt-5.6-"), (tier, model)
+        assert charges == model.startswith(("gpt-5.6-", "gpt-6")), (tier, model)
+
+
+def test_the_6_models_carry_their_published_rates():
+    from bicardinal.office.pricing import FLEX
+    from bicardinal.office.pricing import STANDARD
+    from bicardinal.office.pricing import TOKEN_RATES
+
+    published = {  # input, cached input, output, per 1M tokens, standard
+        "gpt-6.2-astra": ("8.00", "0.40", "40.00"),
+        "gpt-6.2-sol": ("2.00", "0.10", "10.00"),
+        "gpt-6.1-terra": ("1.00", "0.05", "5.00"),
+        "gpt-6-luna": ("0.10", "0.01", "0.50"),
+    }
+    for model, (inp, cached, out) in published.items():
+        rate = TOKEN_RATES[(STANDARD, model)].short
+        assert (rate.input, rate.cached_input, rate.output) == tuple(
+            Decimal(v) for v in (inp, cached, out)
+        ), model
+    # Not offered flex: no row, so a flex call cannot be priced by accident.
+    assert (FLEX, "gpt-6.2-astra") not in TOKEN_RATES
+    assert (FLEX, "gpt-6.2-sol") not in TOKEN_RATES
+    for model in ("gpt-6.1-terra", "gpt-6-luna"):
+        flex, standard = TOKEN_RATES[(FLEX, model)].short, TOKEN_RATES[(STANDARD, model)].short
+        assert flex.input * 2 == standard.input and flex.output * 2 == standard.output
 
 
 def test_cached_input_is_never_dearer_than_fresh_input():

@@ -15,6 +15,7 @@ class Modality(str, Enum):
     PDF = "pdf"
     IMAGE = "image"
     AUDIO = "audio"
+    SHEET = "sheet"
 
 
 @dataclass

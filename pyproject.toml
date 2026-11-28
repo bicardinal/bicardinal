@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bicardinal"
-version = "0.0.9"
+version = "0.0.10"
 description = "Multimodal retrieval engine"
 requires-python = ">=3.12"
 readme = "README.md"
@@ -36,6 +36,7 @@ dependencies = [
     "openai>=1.40",
     "mistralai>=1.0",
     "python-docx>=1.1",
+    "openpyxl>=3.1",
     "pypdf>=4.0",
     "python-magic>=0.4.27",
     "numpy>=1.26",

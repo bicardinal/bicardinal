@@ -15,6 +15,7 @@ from .extractors.docx import DocxExtractor
 from .extractors.image import ImageExtractor
 from .extractors.pdf import PdfExtractor
 from .extractors.router import Router
+from .extractors.sheet import SheetExtractor
 from .extractors.text import TextExtractor
 from .office.config import DEFAULT_EMBED_MODEL
 from .office.config import Config
@@ -94,6 +95,10 @@ class Bicardinal:
             {
                 Modality.TEXT: TextExtractor(),
                 Modality.DOCX: DocxExtractor(),
+                Modality.SHEET: SheetExtractor(
+                    chunk_size=self._config.chunk_size,
+                    summarize=self._config.sheet_summarize,
+                ),
                 Modality.PDF: PdfExtractor(mistral_client, self._config.ocr_model),
                 Modality.IMAGE: ImageExtractor(openai_client, self._config.image_model),
                 Modality.AUDIO: AudioExtractor(

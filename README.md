@@ -14,8 +14,8 @@
 
 # bicardinal
 
-**Multimodal retrieval engine.** Drop in PDFs, Word docs, images, audio, or
-plain text, bicardinal extracts, summarizes, embeds, and indexes them so you
+**Multimodal retrieval engine.** Drop in PDFs, Word docs, spreadsheets, images,
+audio, or plain text, bicardinal extracts, summarizes, embeds, and indexes them so you
 can search across everything with one call.
 
 ## Install
@@ -41,7 +41,7 @@ store = Bicardinal("./data")          # a home for your collections
 col = store.create("docs")            # make a collection
 col.init("build")                     # open it for ingestion
 
-# Throw any file at it, pdf, docx, png, mp3, txt...
+# Throw any file at it, pdf, docx, xlsx, csv, png, mp3, txt...
 for path in Path("./my_files").glob("*"):
     col.ingest(path.name, path.read_bytes())
 
