@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,28 @@ class CollectionStatus:
     filenames: list[str]
 
 
+def _index_shards(path: Path) -> int | None:
+    """The shard count an existing index was built with, from its manifest;
+    None when there is no index yet."""
+    manifest = path.parent / f"{path.name}.manifest"
+    if not manifest.is_file():
+        return None
+    for line in manifest.read_text().splitlines():
+        key, _, value = line.partition("=")
+        if key == "n_shards":
+            return int(value)
+    return None
+
+
+def _store_shards(path: Path) -> int | None:
+    """The shard count an existing payload store was created with; None when
+    there is no store yet."""
+    manifest = path / "manifest.json"
+    if not manifest.is_file():
+        return None
+    return int(json.loads(manifest.read_text())["shard_count"])
+
+
 class Collection:
     def __init__(
         self,
@@ -61,19 +84,27 @@ class Collection:
         self._dual_encoding = config.dual_encoding
         self._fusion_weight = config.fusion_weight
         vector_dim = embedder.dim * 2 if config.dual_encoding else embedder.dim
+        # shard_count shapes what a collection creates. A store that already
+        # exists is fixed at the count it was built with, which brinicle
+        # refuses to open under any other, so it is reopened at that count.
         self._index = Index(
             self._path / "index",
             vector_dim,
             M=config.M,
             ef_construction=config.ef_construction,
             ef_search=config.efs,
+            n_shards=_index_shards(self._path / "index") or config.shard_count,
             build_n_threads=config.build_n_threads,
         )
 
         self._payload = PayloadStore(
-            self._path / "payload", shard_count=config.shard_count
+            self._path / "payload",
+            shard_count=_store_shards(self._path / "payload") or config.shard_count,
         )
-        self._catalog = Catalog(self._path / "catalog", shard_count=config.shard_count)
+        self._catalog = Catalog(
+            self._path / "catalog",
+            shard_count=_store_shards(self._path / "catalog") or config.shard_count,
+        )
         self._failed: list[_FailedDoc] = []  # write failures, repaired at finalize
         self._usage = Usage()  # everything billed since this handle was opened
 
