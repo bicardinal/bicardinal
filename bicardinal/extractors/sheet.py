@@ -67,11 +67,15 @@ def _cell_text(value) -> str:
 def _header_index(rows: list[list[str]]) -> int:
     """The header is the first row as wide as the table, so a title or a
     note above it is skipped: the first of the opening rows that fills at
-    least half the widest of them."""
+    least half the widest of them, and is not a title. A title is a row of
+    one cell, in the first column, over a table of two or more; a header of
+    one label elsewhere, as over a column of row names, is a header."""
     head = rows[:_HEADER_SCAN_ROWS]
     widest = max(sum(1 for v in row if v) for row in head)
     for index, row in enumerate(head):
-        if sum(1 for v in row if v) * 2 >= widest:
+        filled = [i for i, v in enumerate(row) if v]
+        title = widest > 1 and filled == [0]
+        if len(filled) * 2 >= widest and not title:
             return index
     return 0
 
@@ -104,12 +108,23 @@ class SheetExtractor(Extractor):
         else:
             sheets = [("", self._csv(data))]
         segments: list[str] = []
-        for name, rows in sheets:
-            segments.extend(self._segments(name, rows))
+        tables: dict[str, list[dict]] = {}
+        for name, grid in sheets:
+            table = _table(grid)
+            if table is None:
+                continue
+            segments.extend(self._pack(name, *table))
+            labels, body = table[1], table[2]
+            tables[name] = [
+                {labels[i]: v for i, v in enumerate(row) if v} for _, row in body
+            ]
         return ExtractResult(
             segments=segments,
             modality=self.modality,
             prebuilt_descriptions=None if self._summarize else list(segments),
+            # A CSV is its rows; a workbook, its sheets by name, each its rows,
+            # every row keyed by the column headers.
+            document=tables.get("", []) if not is_workbook(data) else tables,
         )
 
     # --- reading -----------------------------------------------------------
@@ -156,23 +171,6 @@ class SheetExtractor(Extractor):
 
     # --- laying out --------------------------------------------------------
 
-    def _segments(self, name: str, grid: list[list[str]]) -> Iterator[str]:
-        rows = [(number, row) for number, row in enumerate(grid, 1) if any(row)]
-        if not rows:
-            return
-        at = _header_index([row for _, row in rows])
-        header_number, header = rows[at]
-        width = max(len(row) for _, row in rows)
-        labels = [
-            (header[i] if i < len(header) and header[i] else get_column_letter(i + 1))
-            for i in range(width)
-        ]
-        above = [row for _, row in rows[:at]]  # a title or note over the table
-        body = rows[at + 1 :]
-        if not body:  # a sheet that is only a header or only text
-            body, labels = rows, [get_column_letter(i + 1) for i in range(width)]
-            above = []
-        yield from self._pack(name, above, labels, body)
 
     def _pack(
         self,
@@ -215,6 +213,49 @@ class SheetExtractor(Extractor):
         size = max(1, self._chunk_size - count_tokens(title) - 1)
         for piece in chunk_text(line, chunk_size=size, overlap=0.0):
             yield f"{title}\n{piece}"
+
+
+def _table(grid: list[list[str]]):
+    """A sheet's grid as (rows above the table, column labels, body rows with
+    their sheet row numbers), or None for an empty sheet."""
+    rows = [(number, row) for number, row in enumerate(grid, 1) if any(row)]
+    if not rows:
+        return None
+    at = _header_index([row for _, row in rows])
+    header = rows[at][1]
+    width = max(len(row) for _, row in rows)
+    labels = _unique(
+        [(header[i] if i < len(header) and header[i] else get_column_letter(i + 1)) for i in range(width)]
+    )
+    above = [row for _, row in rows[:at]]  # a title or note over the table
+    body = rows[at + 1 :]
+    if not body:  # a sheet that is only a header or only text
+        body, labels = rows, [get_column_letter(i + 1) for i in range(width)]
+        above = []
+    return above, labels, body
+
+
+def _unique(labels: list[str]) -> list[str]:
+    """Column labels with repeats told apart, ``name``, ``name (2)``, so a
+    row keyed by them keeps every value."""
+    seen: dict[str, int] = {}
+    taken = set(labels)
+    out = []
+    for label in labels:
+        if label not in seen:
+            seen[label] = 1
+            out.append(label)
+            continue
+        n = seen[label]
+        while True:
+            n += 1
+            candidate = f"{label} ({n})"
+            if candidate not in taken:
+                break
+        seen[label] = n
+        taken.add(candidate)
+        out.append(candidate)
+    return out
 
 
 def _is_formula(value) -> bool:

@@ -70,6 +70,25 @@ col.search_in_file("conclusion", "report.pdf", k=5)
 col = store.open("docs")
 ```
 
+## Read exactly
+
+Every file is also kept as a readable document, its exact content with its
+structure. Clean data, such as JSON, needs no search by meaning: add it for
+reading only, then read it by path, grep it, or query it with jq.
+
+```python
+col.ingest("manual.json", data, index=False)   # no summaries, no vectors
+
+print(col.outline("manual.json"))              # its shape in a few lines
+col.read("manual.json", [["chapters", "*", "title"],
+                         ["pages", 39, "markdown", {"chars": [0, 500]}]])
+col.grep(r"sodium|salt", ignore_case=True)     # every readable file
+col.query("manual.json", ".pages | length")    # jq, sandboxed
+```
+
+PDFs read as pages, sheets as rows, audio as timed segments. Every answer
+fits a token budget and says how to read the rest.
+
 See [`examples/quickstart.py`](examples/quickstart.py) for a fuller tour.
 
 ## License

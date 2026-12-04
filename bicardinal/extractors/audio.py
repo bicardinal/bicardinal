@@ -79,6 +79,8 @@ class AudioExtractor(Extractor):
                 max_bytes=self._max_bytes,
             )
             texts: list[str] = []
+            pieces: list[dict] = []
+            at = 0.0
             for blob, name, seconds in chunks:
                 resp = self._client.audio.transcriptions.create(
                     model=self._model, file=(name, blob)
@@ -91,9 +93,19 @@ class AudioExtractor(Extractor):
                     billed_seconds=billed_seconds(seconds),
                 )
                 texts.append(resp.text)
+                # Timed by the piece it was transcribed in, to the second.
+                pieces.append(
+                    {"start": round(at), "end": round(at + seconds), "text": resp.text.strip()}
+                )
+                at += seconds
         except Exception as e:  # keep what earlier pieces already billed
             raise ExtractionError(
                 f"audio transcription failed: {e}", usage=usage
             ) from e
         transcript = " ".join(t.strip() for t in texts if t.strip())
-        return ExtractResult(segments=[transcript], modality=self.modality, usage=usage)
+        return ExtractResult(
+            segments=[transcript],
+            modality=self.modality,
+            usage=usage,
+            document={"segments": pieces},
+        )

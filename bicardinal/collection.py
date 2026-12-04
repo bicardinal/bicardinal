@@ -4,10 +4,17 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
 import numpy as np
+
+from . import reader
+from .reader import check_document
 from .extractors.router import Router
 from .office.config import Config
 from .office.exceptions import DocumentNotFound
+from .office.exceptions import DocumentNotIndexed
+from .office.exceptions import DocumentNotReadable
 from .office.exceptions import DuplicateDocument
 from .office.exceptions import ExtractionError
 from .office.pipeline import IngestOutput
@@ -16,6 +23,8 @@ from .office.pipeline import build_chunks
 from .office.pipeline import build_from_parts
 from .office.pipeline import chunk_segments
 from .office.types import AddResult
+from .office.types import Modality
+from .office.types import DocumentInfo
 from .office.types import FileHit
 from .office.types import SearchHit
 from .office.types import Chunk
@@ -23,7 +32,10 @@ from .office.types import Usage
 from .services.embedder import Embedder
 from .services.embedder import fuse_query
 from .services.summarizer import Summarizer
+from .store.catalog import FILES_KEY
 from .store.catalog import Catalog
+from .store.documents import DocumentStore
+from .store.documents import StoredDocument
 from .store.index import Index
 from .store.payload import PayloadStore
 
@@ -62,6 +74,26 @@ def _store_shards(path: Path) -> int | None:
     if not manifest.is_file():
         return None
     return int(json.loads(manifest.read_text())["shard_count"])
+
+
+def _check_name(filename: str) -> None:
+    if not isinstance(filename, str) or not filename or filename == FILES_KEY:
+        raise ValueError(f"not a usable filename: {filename!r}")
+    try:
+        filename.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("the filename holds text that is not valid Unicode") from None
+
+
+def _check_modality(modality) -> str | None:
+    if modality is None:
+        return None
+    try:
+        return Modality(modality).value
+    except ValueError:
+        raise ValueError(
+            f"unknown modality {modality!r}; one of {', '.join(m.value for m in Modality)}"
+        ) from None
 
 
 class Collection:
@@ -105,6 +137,10 @@ class Collection:
             self._path / "catalog",
             shard_count=_store_shards(self._path / "catalog") or config.shard_count,
         )
+        self._documents = DocumentStore(
+            self._path / "documents",
+            shard_count=_store_shards(self._path / "documents") or config.shard_count,
+        )
         self._failed: list[_FailedDoc] = []  # write failures, repaired at finalize
         self._usage = Usage()  # everything billed since this handle was opened
 
@@ -117,7 +153,11 @@ class Collection:
             (self._payload.upsert if upsert else self._payload.insert)(
                 dict(zip(out.chunk_ids, out.records))
             )
-        self._catalog.add_ids(filename, out.chunk_ids)
+        if out.document is not None:
+            self._documents.put(
+                filename, StoredDocument(out.modality, True, out.document), encoded=out.encoded
+            )
+        self._catalog.add_ids(filename, out.chunk_ids)  # last: the file now exists
 
     def _project(self, hits: list[tuple[str, float]]) -> list[SearchHit]:
         if not hits:
@@ -174,18 +214,55 @@ class Collection:
             )
         return vec
 
+    def _taken(self, filename: str) -> bool:
+        """In the collection, or staged and waiting for ``finalize`` to
+        replay its write."""
+        return self._catalog.has_file(filename) or any(f.filename == filename for f in self._failed)
+
+    def _has_index(self) -> bool:
+        """Whether anything has been built into the index yet. Not whether
+        there are files: one added without indexing puts nothing there."""
+        return any(self._catalog.get_ids(f) for f in self._catalog.get_files())
+
     def init(self, mode: str = "insert") -> None:
-        self._index.init(mode) # open for staging: build | insert | upsert
+        """Open the index for staging: build | insert | upsert. Until
+        something has been indexed there is nothing to insert into, so
+        insert and upsert build instead."""
+        if mode != "build" and not self._has_index():
+            mode = "build"
+        self._index.init(mode)
 
     def ingest(
         self,
         filename: str,
         data: bytes,
         *,
+        index: bool = True,
         on_progress: ProgressFn | None = None,
     ) -> AddResult:
-        if self._catalog.has_file(filename):
+        """Add a file from its bytes. With ``index`` (the default) it is
+        extracted, described, embedded and staged for ``finalize``, and can be
+        searched by meaning and read. Without, it is only extracted and kept
+        as a readable document, for ``read``, ``grep`` and ``query``: no
+        description or embedding is made or paid for, and it is written at
+        once, without ``init`` or ``finalize``."""
+        if self._taken(filename):
             raise DuplicateDocument(filename)
+        _check_name(filename)
+        if not index:
+            try:
+                extracted = self._router.extract(data, filename=filename)
+            except ExtractionError as e:
+                self._usage = self._usage + e.usage
+                raise
+            if on_progress is not None:
+                on_progress("extract", 1, 1)
+            return self.add_document(
+                filename,
+                extracted.document,
+                modality=extracted.modality.value,
+                usage=extracted.usage,
+            )
         try:
             out = build_chunks(
                 filename,
@@ -233,15 +310,23 @@ class Collection:
         usage: Usage | None = None,
         errors: list[str] | None = None,
         on_progress: ProgressFn | None = None,
+        document: Any = None,
+        modality: str | None = None,
     ) -> AddResult:
         """Add a file from chunks and descriptions the caller already holds,
         the way ``ingest`` adds one from bytes: embed, write, and stage for
         ``finalize``. For a caller that extracts and describes in steps of its
         own, keeping each as it lands, so a failure or a restart resumes from
         the last one instead of paying again. ``usage`` is what producing
-        the parts cost; it is counted on this handle and returned."""
-        if self._catalog.has_file(filename):
+        the parts cost; it is counted on this handle and returned.
+        ``document`` is its readable document, as ``extract_batches`` yields
+        it in pieces and ``join_documents`` puts them together; without one
+        the file is searchable but not readable."""
+        if self._taken(filename):
             raise DuplicateDocument(filename)
+        _check_name(filename)
+        modality = _check_modality(modality)
+        encoded = check_document(document) if document is not None else None
         out = build_from_parts(
             filename,
             raw_texts,
@@ -251,14 +336,50 @@ class Collection:
             usage=usage,
             errors=errors,
             on_progress=on_progress,
+            document=document,
+            modality=modality,
         )
+        out.encoded = encoded
         return self._stage(filename, out, on_progress)
+
+    def add_document(
+        self,
+        filename: str,
+        document: Any,
+        *,
+        modality: str | None = None,
+        usage: Usage | None = None,
+    ) -> AddResult:
+        """Add a file as a readable document only, not indexed: what
+        ``ingest(..., index=False)`` does, for a caller that extracted the
+        file itself. ``usage`` is what extracting it cost. Written at once."""
+        if self._taken(filename):
+            raise DuplicateDocument(filename)
+        _check_name(filename)
+        modality = _check_modality(modality)
+        if document is None:
+            raise ValueError("document is None: give the file's readable document")
+        usage = usage if usage is not None else Usage()
+        self._usage = self._usage + usage  # extraction was paid for either way
+        encoded = check_document(document)  # before anything is written
+        self._documents.put(filename, StoredDocument(modality, False, document), encoded=encoded)
+        self._catalog.add_ids(filename, [])  # last: the file now exists
+        return AddResult(filename, 0, usage, [])
 
     def _stage(
         self, filename: str, out: IngestOutput, on_progress: ProgressFn | None
     ) -> AddResult:
         errors = list(out.errors)
         self._usage = self._usage + out.usage
+        if out.document is not None and out.encoded is None:
+            # Checked before anything is written: a document that cannot be
+            # kept fails the same way every time, and must not leave vectors
+            # behind for a replay that cannot succeed.
+            try:
+                out.encoded = check_document(out.document)
+            except ValueError as e:
+                out.document = None
+                errors.append(f"readable document not stored: {e}")
         try:
             self._write_document(filename, out)
             if on_progress is not None:
@@ -275,7 +396,7 @@ class Collection:
         attempt = 0
         while retry and attempt < max_retries:
             attempt += 1
-            self._index.init("upsert")  # replay overwrites partial entries by id
+            self.init("upsert")  # replay overwrites partial entries by id
             still: list[_FailedDoc] = []
             for fd in retry:
                 try:
@@ -299,7 +420,7 @@ class Collection:
         efs: int | None = None,
         fusion_weight: float | None = None,
     ) -> list[SearchHit]:
-        if not self._catalog.get_files():
+        if not self._has_index():
             return []
         k = k if k is not None else self._config.default_k
         n_jobs = n_jobs if n_jobs is not None else self._config.n_jobs
@@ -344,6 +465,10 @@ class Collection:
     ) -> list[SearchHit]:
         if not self._catalog.has_file(filename):
             raise DocumentNotFound(filename)
+        if not self._indexed(filename):
+            raise DocumentNotIndexed(filename)
+        if not self._has_index():
+            return []
         k = k if k is not None else self._config.default_k
         n_jobs = n_jobs if n_jobs is not None else self._config.n_jobs
         efs = efs if efs is not None else self._config.efs
@@ -369,6 +494,11 @@ class Collection:
         missing = [f for f in filenames if not self._catalog.has_file(f)]
         if missing:
             raise DocumentNotFound(", ".join(missing))
+        unindexed = [f for f in filenames if not self._indexed(f)]
+        if unindexed:
+            raise DocumentNotIndexed(", ".join(unindexed))
+        if not self._has_index():
+            return {f: [] for f in dict.fromkeys(filenames)}
         k = k if k is not None else self._config.default_k
         n_jobs = n_jobs if n_jobs is not None else self._config.n_jobs
         efs = efs if efs is not None else self._config.efs
@@ -388,7 +518,7 @@ class Collection:
         efs: int | None = None,
         fusion_weight: float | None = None,
     ) -> list[FileHit]:
-        if not self._catalog.get_files():
+        if not self._has_index():
             return []
         k = k if k is not None else self._config.default_k
         n_jobs = n_jobs if n_jobs is not None else self._config.n_jobs
@@ -422,6 +552,7 @@ class Collection:
         ids = self._catalog.get_ids(filename)
         self._index.delete(ids)
         self._payload.delete(ids)
+        self._documents.delete(filename)
         self._catalog.delete_file(
             filename
         )  # catalog last: file stays consistent until purge completes
@@ -452,14 +583,153 @@ class Collection:
         stop = None if limit is None else start + limit
         return chunks[start:stop]
 
+    # --- documents ----------------------------------------------------------
+
+    def _indexed(self, filename: str) -> bool:
+        meta = self._documents.meta(filename)
+        return True if meta is None else meta[1]  # no document: added by ingest_prepared without one
+
+    def info(self, filename: str) -> DocumentInfo:
+        """How a file was added: its modality, whether it is searchable by
+        meaning, and whether it is readable."""
+        if not self._catalog.has_file(filename):
+            raise DocumentNotFound(filename)
+        meta = self._documents.meta(filename)
+        return DocumentInfo(
+            filename=filename,
+            modality=None if meta is None else meta[0],
+            indexed=True if meta is None else meta[1],
+            readable=meta is not None,
+            n_chunks=len(self._catalog.get_ids(filename)),
+        )
+
+    def documents(self) -> list[DocumentInfo]:
+        """Every file, in the order it was added, with ``info`` for each."""
+        out = []
+        for f in self._catalog.get_files():
+            meta = self._documents.meta(f)
+            out.append(
+                DocumentInfo(
+                    filename=f,
+                    modality=None if meta is None else meta[0],
+                    indexed=True if meta is None else meta[1],
+                    readable=meta is not None,
+                    n_chunks=len(self._catalog.get_ids(f)),
+                )
+            )
+        return out
+
+    def document(self, filename: str) -> Any:
+        """A file's readable document, whole: a tree of plain JSON values.
+        Read-only: it may be shared with later calls."""
+        if not self._catalog.has_file(filename):
+            raise DocumentNotFound(filename)
+        stored = self._documents.get(filename)
+        if stored is None:
+            raise DocumentNotReadable(filename)
+        return stored.document
+
+    def outline(self, filename: str) -> str:
+        """A few lines on a document's shape: its keys and their kinds, how
+        many items each list holds and what one looks like, how long its
+        texts are, and a text's headings. What a reader needs to ask for a
+        path without seeing the content."""
+        return reader.outline(self.document(filename))
+
+    def read(
+        self,
+        filename: str,
+        paths: list | str | None = None,
+        *,
+        depth: int | None = None,
+        max_items: int = reader.DEFAULT_MAX_ITEMS,
+        max_text: int | None = None,
+        limit: int = reader.DEFAULT_LIMIT,
+        count_tokens: reader.TokenCounter | None = None,
+    ) -> reader.ReadResult:
+        """The values at ``paths`` in a file's document, exactly, within
+        ``limit`` tokens; the outline when no path is given. See
+        ``bicardinal.reader`` for how a path is written."""
+        return reader.read(
+            self.document(filename), paths, depth=depth, max_items=max_items,
+            max_text=max_text, limit=limit, count_tokens=count_tokens,
+        )
+
+    def grep(
+        self,
+        pattern: str,
+        filenames: list[str] | None = None,
+        *,
+        within: list | str | None = None,
+        ignore_case: bool = False,
+        max_matches: int = 20,
+        skip: int = 0,
+        context: int = 60,
+        limit: int = reader.DEFAULT_LIMIT,
+        count_tokens: reader.TokenCounter | None = None,
+        timeout: float = 5.0,
+    ) -> reader.ReadResult:
+        """The lines where an RE2 regular expression matches, in the given
+        files, or in every readable file. With one file named the matches are
+        labelled by path alone; with more, by file and path."""
+        options = dict(
+            within=within, ignore_case=ignore_case, max_matches=max_matches,
+            skip=skip, context=context, limit=limit, count_tokens=count_tokens,
+            timeout=timeout,
+        )
+        if isinstance(filenames, str):
+            filenames = [filenames]
+        known = self._catalog.get_files()
+        if filenames is None:
+            names = known
+        else:
+            names = list(dict.fromkeys(filenames))
+            present = set(known)
+            missing = [f for f in names if f not in present]
+            if missing:
+                raise DocumentNotFound(", ".join(missing))
+        documents = {}
+        for f in names:
+            stored = self._documents.get(f)
+            if stored is None:
+                if filenames is not None:
+                    raise DocumentNotReadable(f)
+                continue  # every readable file: one without a document is passed by
+            documents[f] = stored.document
+        if filenames is not None and len(names) == 1:
+            return reader.grep(documents[names[0]], pattern, **options)
+        return reader.grep_many(documents, pattern, **options)
+
+    def query(
+        self,
+        filename: str,
+        expression: str,
+        *,
+        timeout: float = 2.0,
+        memory_mb: int = 256,
+        max_items: int = reader.DEFAULT_MAX_ITEMS,
+        max_text: int | None = None,
+        limit: int = reader.DEFAULT_LIMIT,
+        count_tokens: reader.TokenCounter | None = None,
+    ) -> reader.ReadResult:
+        """A jq expression over a file's document, in a child process held to
+        ``timeout`` seconds and ``memory_mb``, its outputs within ``limit``
+        tokens."""
+        return reader.query(
+            self.document(filename), expression, timeout=timeout, memory_mb=memory_mb,
+            max_items=max_items, max_text=max_text, limit=limit, count_tokens=count_tokens,
+        )
+
     def close(self) -> None:
         self._index.close()
         self._payload.close()
+        self._documents.close()
         self._catalog.close()
 
     def destroy(self) -> None:
         self._index.destroy()
         self._payload.destroy()
+        self._documents.destroy()
         self._catalog.destroy()
 
     def __enter__(self) -> "Collection":

@@ -6,6 +6,12 @@ summarizes each piece, turns the summaries into vectors, and stores them in a
 searchable index. You then run text queries and get back the most relevant
 pieces of content across every file you added.
 
+Every file is also kept as a readable document, its exact content with its
+structure: a PDF's pages, a sheet's rows, a JSON file's own keys. You can read
+any part of it by path, find lines by regular expression, or run a jq query
+over it. A file can be added for reading only, without indexing, when its
+content is clean enough to be read directly and needs no search by meaning.
+
 The library handles the full path from raw bytes to search results, so you do
 not write extraction, chunking, embedding, or indexing code yourself.
 
@@ -18,6 +24,7 @@ not write extraction, chunking, embedding, or indexing code yourself.
 - [Core concepts](#core-concepts)
 - [Quick start](#quick-start)
 - [Use cases](#use-cases)
+- [Reading documents](#reading-documents)
 - [API reference](#api-reference)
   - [Bicardinal](#bicardinal-1)
   - [Collection](#collection)
@@ -41,6 +48,11 @@ When you add a file, bicardinal runs these steps:
 5. Create a vector for each chunk by embedding its description.
 6. Store the vectors in a vector index, and store the original chunk text and
    description alongside.
+7. Keep the extracted content as the file's readable document, with the
+   structure the chunks flatten away.
+
+A file added with `index=False` stops after step 2: it is extracted and kept
+as a readable document, and nothing is described, embedded or indexed.
 
 One detail matters when reading results: the vector is built from the generated
 description, not from the raw text. Search therefore matches the meaning of each
@@ -109,7 +121,7 @@ extension.
 
 | Modality | Detected types |
 | --- | --- |
-| Text | any `text/*` content, for example `.txt` |
+| Text | any `text/*` content, for example `.txt` or `.md`, and JSON or JSON Lines |
 | Word | `.docx` |
 | Spreadsheet | `.xlsx`, `.xlsm`, and delimited text such as `.csv` or `.tsv` |
 | PDF | `.pdf` |
@@ -142,6 +154,12 @@ single collection. A store can hold many collections.
 
 Everything is written to disk under the store directory, so a collection can be
 reopened later with `store.open(name)`.
+
+**Searchable and read-only files.** A file added normally is indexed: it can
+be found by meaning with `search` and read exactly with `read`, `grep` and
+`query`. A file added with `ingest(..., index=False)` is read-only: it can be
+read the same ways, but `search` does not see it, and `search_in_file` raises
+`DocumentNotIndexed` for it. `documents()` tells you which file is which.
 
 **Scores.** A score is a distance. Smaller means closer to the query. Results are
 returned in ascending order, so the first result is the best match.
@@ -428,9 +446,14 @@ rows as it does for text, billed like text.
 How a sheet is read:
 
 - The header is the first row that fills at least half the width of the
-  table, looked for among the first ten rows, so a title or a note above the
-  table is skipped as the header and carried in every chunk's opening line
-  instead. A column with no header is labelled by its letter, `A`, `B`, ...
+  table and is not a title, looked for among the first ten rows, so a title
+  or a note above the table is skipped as the header and carried in every
+  chunk's opening line instead. A title is a row of one cell, in column `A`,
+  over a table of two or more columns. A column with no header is labelled
+  by its letter, `A`, `B`, ..., and a repeated header is told apart as
+  `name`, `name (2)`.
+  In a two-column table whose header has a label over column `A` only, as
+  `Item,`, that header looks exactly like a title and is read as one.
 - Values are what Excel last calculated. A formula with no stored result, as
   in a workbook written by a script and never opened in Excel, shows its
   formula, for example `=SUM(C4:C63)`.
@@ -461,6 +484,199 @@ When `embed_provider` is `"voyage"` you must set `embed_model` to a Voyage model
 and set `embed_output_dimension`. Leaving `embed_model` at the default raises a
 `ValueError`.
 
+## Reading documents
+
+Every file is kept as a readable document: a tree of plain JSON values, made
+from what extraction produced, with its structure kept. Reading it calls no
+model and costs nothing.
+
+| File | Document |
+| --- | --- |
+| JSON | the file's own tree |
+| JSON Lines | a list of its records |
+| Text, Markdown | the text, one string, read by lines and characters |
+| Word | the text, headings marked `#`, each table row one line `\| a \| b \|` |
+| CSV | a list of rows, each `{header: value}` |
+| Workbook | `{sheet name: [rows]}`, each row `{header: value}` |
+| PDF | `{"pages": [markdown, ...]}`, `pages[0]` the first page |
+| Image | `{"text": transcription, "description": description}` |
+| Audio | `{"segments": [{"start", "end", "text"}, ...]}`, times in seconds |
+
+A document is plain JSON, at most 100 levels deep, with finite numbers.
+
+- **JSON** is told by the name first: a `.jsonl` or `.ndjson` file is a list
+  of its records, even of one, split on newlines only, and a `.json` file
+  any JSON value but `null`. Any other
+  text that is one JSON object or array, or several lines that are each an
+  object, is read as JSON too. JSON that does not parse, nests deeper than
+  100 levels, or holds `NaN`, `Infinity` or a lone surrogate (`"\ud800"`)
+  stays text.
+- **Sheets**: empty cells and empty sheets are left out, and so is a title
+  above the table, which the chunks carry. Values are text, written as in
+  the chunks: `"3"`, `"2026-03-01"`. The header rules are the chunks'; see
+  [Index a spreadsheet](#index-a-spreadsheet).
+- **Word**: a merged cell is written once, a line break inside a cell
+  becomes a space, and `|` in a cell is escaped as `\|`. Only a heading
+  style makes a heading: any line of a paragraph that opens with `#`, or
+  with a code fence that would hide the headings after it, is escaped with
+  `\`.
+- **CSV**: a delimited file of fewer than three lines is not told apart from
+  text, and is read as text.
+
+### Add a file for reading only
+
+```python
+col.ingest("prices.json", Path("prices.json").read_bytes(), index=False)
+```
+
+Without indexing a file is extracted and stored, and that is all: no
+description, no embedding, and no `init` or `finalize`, because nothing goes
+into the index. A text, JSON or spreadsheet file costs nothing. A PDF, image
+or audio file still costs its OCR, vision or transcription, since that is how
+its text is obtained. To store a document you extracted yourself, use
+`add_document`.
+
+### See a document's shape
+
+```python
+print(col.outline("manual.json"))
+```
+
+```text
+{book_explanation: text(1,675 chars, 17 lines),
+ chapters: [14 × {title: text, pdf_page_start: int, pdf_page_end: int, page_indexes: [8 × int]}],
+ pages: [287 × {index: int, markdown: text(1,661 chars, 18 lines), images: [], ...}],
+ page_count: int}
+```
+
+An outline is a few lines whatever the size of the document: its keys and
+their kinds, how many items each list holds and what one looks like, and how
+long each text is. A text's outline lists its Markdown headings with their
+line numbers. It is what a reader, a model above all, needs to ask for a path
+without seeing the content.
+
+### Read by path
+
+```python
+col.read("manual.json", [
+    ["chapters", "*", "title"],                      # every chapter's title
+    ["pages", 39, "markdown", {"chars": [0, 500]}],  # the start of one page
+    ["pages", [10, 13], "index"],                     # items 10 to 12
+]).text
+```
+
+A path is a list of steps from the top of the document:
+
+| Step | Reads |
+| --- | --- |
+| `"key"` | an object's key |
+| `3`, `-1` | a list's item, negative from the end |
+| `"*"` | every key of an object, or item of a list |
+| `[10, 20]` | items 10 to 19 of a list |
+| `{"chars": [0, 500]}` | characters 0 to 499 of a text |
+| `{"lines": [10, 30]}` | lines 10 to 29 of a text |
+| `{"key": "*"}` | a key taken literally, whatever it looks like |
+
+Lists, lines and characters count from 0, and a range stops before its end.
+`paths` is a list of at most 100 paths. A path may also be a JSON Pointer string
+([RFC 6901](https://www.rfc-editor.org/rfc/rfc6901)), such as
+`"/pages/39/markdown"`, and one pointer may be passed alone in place of the
+list. A pointer's parts are keys; one of ASCII digits reads a list's item
+when it meets a list. `""` is the whole document.
+
+A wildcard over items that do not all have the rest of the path reads those
+that do, and says how many it left out.
+
+A path that leads nowhere is answered with what is there instead, so the
+next read can be right:
+
+```text
+chapter:
+[error] no key "chapter" at (the whole document); its keys: "book_explanation", "chapters", ...
+```
+
+### Limits
+
+Every answer is bounded, and wherever something was left out it says so and
+names the path that reads the rest:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `limit` | `8000` | Tokens in the whole answer, notes included; at least `100`. |
+| `max_items` | `50` | Items shown of any list, keys of any object, and values one path may match. |
+| `max_text` | none | Characters shown of any text. |
+| `depth` | none | Levels of objects and lists expanded; deeper ones are summarised as `{3 keys: ...}` or `[40 items]`. |
+
+```text
+pages[0].markdown:
+In accordance with Federal civil rights law ... …[cut at char 500 of 1,661; next: ["pages", 0, "markdown", {"chars": [500, 1661]}]]
+```
+
+When an answer would pass `limit`, texts are shortened first, then lists,
+until it fits; what still does not fit is listed for another read. The whole
+answer is counted, so `ReadResult.tokens` is never above `limit`. An outline
+is cut to the limit too. No answer is counted at fewer tokens than one per 8
+characters, whatever the counter says: a tokenizer can score a long run
+with no spaces, such as base64 or a row of emoji, as a single unknown token,
+and the size still has to be paid for. Tokens are counted
+with bicardinal's tokenizer; pass `count_tokens`, any function from a string
+to a count, to count with your model's. `ReadResult.truncated` tells you
+whether anything was cut.
+
+### Find lines by pattern
+
+```python
+col.grep(r"sodium|salt", ignore_case=True, max_matches=20).text
+```
+
+```text
+187 matching lines; showing 1–20
+manual.json: chapters[10].title: Reduce the Sodium
+manual.json: pages[29].markdown line 20: …Vitamin C | 6.8 mg | Sodium | 40 mg  |
+...
+[More: ask again with skip=20, or narrow the pattern or `within`.]
+```
+
+`grep` runs a regular expression over the given files, or every readable
+file, and returns the matching lines with their paths and line numbers, which
+a `{"lines": [n, n + 1]}` step reads back. `within` limits it to a path, with
+wildcards, such as `["pages", "*", "markdown"]`; items a wildcard spans
+that lack the rest of the path are passed by. A line counts once, however
+many matches it holds, and is shown around its first match: `context`
+characters either side, and at most 200 characters of the match itself.
+Pages are exact: every line is shown once as you follow `skip`. A page holds
+at most 1,000 lines. Counting stops 10,000 lines past the page asked for,
+and the answer says so. Patterns run on RE2, whose time is linear in the
+text; RE2 has no backreferences or lookaround. A pattern whose compiled
+program is too large to run quickly, such as `.{999}` repeated, is refused
+with `QueryError`, and a search that runs past `timeout` seconds (`5` by
+default) is stopped the same way.
+
+### Query with jq
+
+```python
+col.query("manual.json", '[.pages[] | select(.markdown | test("sodium"; "i")) | .index]').text
+col.query("manual.json", ".chapters[] | select(.pdf_page_start <= 130 and .pdf_page_end >= 130) | .title").text
+```
+
+For what a path cannot say, such as filtering, counting, sorting or
+reshaping, `query` runs a [jq](https://jqlang.org/manual/) expression over a
+document. It runs in an isolated child process held to `timeout` seconds
+and `memory_mb` of memory beyond what holding the document takes. The child
+gets none of your environment variables (`$ENV` holds only the locale Python
+sets for itself), does not load code from the working directory, and gets
+the expression on its input, never on its command line. jq's `import`,
+`include` and `modulemeta`, which read files from disk, are refused,
+wherever they appear outside a string or a comment. At most 4 MB of output
+comes back: a longer text is cut and marked, and a result larger than that
+is refused with a hint to slice it.
+
+The CPU and memory caps are set by the operating system on Linux. On macOS
+the memory cap is not enforced by the kernel, and on Windows neither cap is
+set; only the `timeout` holds there. A query that runs over, does not compile or
+fails raises `QueryError`, with a message meant to be shown to whoever wrote
+it. Its outputs are cut to the same limits as a read.
+
 ## API reference
 
 Public names are importable from the top level package:
@@ -473,6 +689,8 @@ from bicardinal import (
     BicardinalError, DuplicateDocument, DocumentNotFound,
     CollectionExists, CollectionNotFound, UnsupportedFileType,
     EmptyFile, ExtractionError,
+    ExtractBatch, join_documents, DocumentInfo, ReadResult,
+    DocumentNotIndexed, DocumentNotReadable, QueryError,
 )
 ```
 
@@ -516,15 +734,28 @@ characters raise `ValueError`.
 #### extract_batches
 
 ```python
-extract_batches(data, *, start=0) -> Iterator[ExtractBatch]
+extract_batches(data, *, start=0, filename=None) -> Iterator[ExtractBatch]
 ```
 
 Extract in pieces, yielding each as it lands. A PDF yields one `ExtractBatch`
 per page batch, every other type one. Each carries `index`, `total`,
 `segments`, its own `usage`, and `descriptions` when the type comes described: an
-image, and a spreadsheet unless `sheet_summarize` is on. A piece that
+image, and a spreadsheet unless `sheet_summarize` is on. Each also carries
+its `modality` and its piece of the readable `document`: a PDF batch its own
+pages, every other type the whole document. A piece that
 fails raises `ExtractionError` with only that piece's usage. `start` skips
-pieces already held.
+pieces already held. `filename`, when given, reads the file as `ingest`
+would: a `.jsonl` file is a list of records even when it holds one.
+
+#### join_documents
+
+```python
+join_documents(parts) -> Any
+```
+
+One readable document from the `document` of each batch, in order: a PDF's
+page batches become one `{"pages": [...]}`; a single piece is returned as it
+is. Pass the result to `ingest_prepared` or `add_document`.
 
 ### Collection
 
@@ -552,10 +783,14 @@ files.
 | `"insert"` | Add new files to a collection that already has content. |
 | `"upsert"` | Add files and overwrite entries that share an identifier. |
 
+Until something has been indexed there is nothing to insert into, so
+`"insert"` and `"upsert"` build instead. A collection that holds only files
+added with `index=False` can therefore be opened with `"insert"`.
+
 #### ingest
 
 ```python
-ingest(filename, data, *, on_progress=None) -> AddResult
+ingest(filename, data, *, index=True, on_progress=None) -> AddResult
 ```
 
 Add one file. `data` is the raw bytes of the file. `filename` is the name you
@@ -565,6 +800,7 @@ will see in results and use to scope or delete the file later.
 | --- | --- | --- | --- |
 | `filename` | str | required | Identifier for the file inside the collection. Must be unique. |
 | `data` | bytes | required | Raw file content. The type is detected from these bytes. |
+| `index` | bool | `True` | Index the file for search. `False` keeps it only as a readable document, written at once without `init` or `finalize`; see [Add a file for reading only](#add-a-file-for-reading-only). |
 | `on_progress` | callable or None | `None` | Called as `on_progress(stage, done, total)` during ingestion. |
 
 The `stage` value passed to `on_progress` is one of `"extract"`, `"describe"`,
@@ -600,14 +836,31 @@ its raw text as its description. Call it on only the chunks you still lack.
 #### ingest_prepared
 
 ```python
-ingest_prepared(filename, raw_texts, descriptions, *, usage=None, errors=None, on_progress=None) -> AddResult
+ingest_prepared(filename, raw_texts, descriptions, *, usage=None, errors=None, on_progress=None, document=None, modality=None) -> AddResult
 ```
 
 Add a file from chunks and descriptions you already hold: embed, write, and
 stage for `finalize`, as `ingest` does from bytes. `usage` is what producing
 the parts cost and is counted on the handle and returned in the result.
+`document` is the file's readable document, from
+[`join_documents`](#join_documents), and `modality` its kind, such as
+`"pdf"`; without a document the file is searchable but not readable.
 Raises `DuplicateDocument` for a name already in the collection and
 `ValueError` when the two lists differ in length.
+
+#### add_document
+
+```python
+add_document(filename, document, *, modality=None, usage=None) -> AddResult
+```
+
+Add a file as a readable document only, not indexed: what
+`ingest(..., index=False)` does, for a document you extracted yourself.
+`usage` is what extracting it cost, counted on the handle even when the
+document is refused. Written at once. Raises `DuplicateDocument` for a name
+already in the collection, and `ValueError` for an empty name, an unknown
+`modality`, or a document that is not plain JSON within 100 levels, before
+anything is written. `ingest_prepared` checks its `document` the same way.
 
 #### finalize
 
@@ -663,7 +916,8 @@ Search only within one file.
 | `fusion_weight` | float or None | `None` | Only used on dual-encoded collections. Weight on the description half for this query. Falls back to `Config.fusion_weight`. |
 
 Returns a list of [`SearchHit`](#searchhit). Raises `DocumentNotFound` if the
-file is not in the collection.
+file is not in the collection, and `DocumentNotIndexed` if it was added
+without indexing.
 
 #### search_in_files
 
@@ -743,6 +997,77 @@ list rather than raising.
 `start` and `limit` follow normal slicing: a `start` past the end returns an
 empty list, and a `limit` larger than the number of remaining chunks returns
 whatever is left.
+
+#### info
+
+```python
+info(filename) -> DocumentInfo
+```
+
+How a file was added: its modality, whether it is searchable by meaning, and
+whether it is readable. See [`DocumentInfo`](#documentinfo).
+
+#### documents
+
+```python
+documents() -> list[DocumentInfo]
+```
+
+`info` for every file, in the order they were added.
+
+#### document
+
+```python
+document(filename) -> Any
+```
+
+A file's readable document, whole, read from storage on every call: a
+copy, and what another handle or process wrote last. Raises
+`DocumentNotReadable` for a file added by `ingest_prepared` without one.
+
+#### outline
+
+```python
+outline(filename) -> str
+```
+
+The document's shape in a few lines. See
+[See a document's shape](#see-a-documents-shape).
+
+#### read
+
+```python
+read(filename, paths=None, *, depth=None, max_items=50, max_text=None, limit=8000, count_tokens=None) -> ReadResult
+```
+
+The values at `paths` in a file's document, exactly, within `limit` tokens;
+the outline when no path is given. See [Read by path](#read-by-path) and
+[Limits](#limits).
+
+#### grep
+
+```python
+grep(pattern, filenames=None, *, within=None, ignore_case=False, max_matches=20, skip=0, context=60, limit=8000, count_tokens=None, timeout=5.0) -> ReadResult
+```
+
+The lines where an RE2 regular expression matches, in `filenames` or in every
+readable file. `filenames` may be one name. Each line is its path and line
+number, with up to `context` characters either side of the first match. With
+one file named the lines are labelled by path alone, with more by file and
+path. Unknown names raise `DocumentNotFound`, all of them named. `skip` pages past lines
+already seen. A pattern that does not compile raises `QueryError`. See
+[Find lines by pattern](#find-lines-by-pattern).
+
+#### query
+
+```python
+query(filename, expression, *, timeout=2.0, memory_mb=256, max_items=50, max_text=None, limit=8000, count_tokens=None) -> ReadResult
+```
+
+A jq expression over a file's document, in an isolated child process held to
+`timeout` seconds and `memory_mb` beyond what holding the document takes. Raises
+`QueryError` when it does not compile, fails, or runs over. See
+[Query with jq](#query-with-jq).
 
 #### status
 
@@ -916,13 +1241,36 @@ chunks is not a query and has no distance.
 | `description` | str | Generated description that was embedded. |
 
 
+#### DocumentInfo
+
+Returned by `info` and `documents`.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `filename` | str | The file. |
+| `modality` | str or None | `"text"`, `"docx"`, `"sheet"`, `"pdf"`, `"image"` or `"audio"`; `None` for a file with no readable document. |
+| `indexed` | bool | Searchable by meaning. |
+| `readable` | bool | Has a readable document for `read`, `grep` and `query`. |
+| `n_chunks` | int | Chunks in the index; 0 for a file not indexed. |
+
+#### ReadResult
+
+Returned by `read`, `grep` and `query`.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `text` | str | The answer, ready to show: every cut marked, with the path to the rest. |
+| `truncated` | bool | Whether anything was cut or left out for a limit. |
+| `tokens` | int | Tokens in `text`, by the counter used. |
+| `values` | list | `(path, value)` pairs, the values uncut. For `grep`, the matched lines; across several files the path is `(filename, path)`. |
+
 #### CollectionStatus
 
 Returned by `status`.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `n_files` | int | Number of files in the collection. |
+| `n_files` | int | Number of files in the collection, indexed or not. |
 | `n_chunks` | int | Total number of chunks across all files. |
 | `filenames` | list of str | Names of the files. |
 
@@ -1008,6 +1356,9 @@ handle any library error.
 | `BicardinalError` | Base class for the exceptions below. |
 | `DuplicateDocument` | A file with this name already exists in the collection. |
 | `DocumentNotFound` | No file with this name exists in the collection. |
+| `DocumentNotIndexed` | The file was added without indexing, so it cannot be searched by meaning. It can still be read. |
+| `DocumentNotReadable` | The file has no readable document: it was added with `ingest_prepared` and no `document`. |
+| `QueryError` | A `grep` pattern or a `query` expression did not compile, failed, ran too long or used too much memory. Its message is meant to be shown to whoever wrote it. |
 | `UnsupportedFileType` | The detected file type has no extractor. |
 | `EmptyFile` | The input was zero bytes. |
 | `ExtractionError` | An extractor (OCR, transcription, decoding) failed. Its `usage` attribute holds what was billed before the failure, such as OCR batches that succeeded; `ingest` folds this into the collection's `usage()` before re-raising. |
@@ -1080,6 +1431,20 @@ setting. fusion_weight is not stored and may differ from call to call.
   collection that has not been finalized returns an empty list.
 - File names must be unique within a collection. Adding the same name twice
   raises `DuplicateDocument`. To replace a file, delete it and add it again.
+- A file added with `index=False` is in `status()` and `documents()`, and is
+  read like any other, but `search` and `most_similar_files` never return it.
+- Several processes may add and delete files in one collection at once: the
+  file list is changed under a lock (on Linux and macOS). Indexing is still
+  one writer at a time, between `init` and `finalize`.
+- A filename is kept as given: `café.txt` written with a composed `é` and
+  with `e` plus a combining accent are two files.
+- Readable documents are not cached: every `read`, `grep`, `query` and
+  `document` goes to storage, so a handle sees what another handle or
+  process wrote last.
+- A file whose indexed write was deferred to `finalize` holds its name until
+  then: adding another file under that name raises `DuplicateDocument`.
+- A readable document is what extraction produced, no more: a PDF's pages are
+  its OCR Markdown, an image's text is what vision transcribed.
 - A file whose extracted content is empty or only whitespace is registered with
   zero chunks. It appears in `status().filenames` but produces no search
   results.

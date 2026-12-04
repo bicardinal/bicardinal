@@ -96,4 +96,5 @@ class ImageExtractor(Extractor):
             modality=self.modality,
             prebuilt_descriptions=[description],
             usage=usage,
+            document={"text": transcription, "description": description},
         )

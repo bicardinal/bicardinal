@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -35,6 +36,9 @@ class IngestOutput:
     records: list[ChunkRecord]
     usage: Usage
     errors: list[str]
+    document: Any = None  # the file's readable document; None stores none
+    modality: str | None = None
+    encoded: str | None = None  # the document's JSON, once checked
 
 
 def chunk_segments(segments: list[str], *, config: Config) -> list[str]:
@@ -59,10 +63,13 @@ def build_from_parts(
     usage: Usage | None = None,
     errors: list[str] | None = None,
     on_progress: ProgressFn | None = None,
+    document: Any = None,
+    modality: str | None = None,
 ) -> IngestOutput:
     """The last stage of ingestion from parts a caller already holds: embed
     and lay out the records. ``usage`` and ``errors`` are what producing the
-    parts cost and what went wrong, carried through to the result."""
+    parts cost and what went wrong, carried through to the result;
+    ``document`` is the file's readable document, stored with it."""
     if len(raw_texts) != len(descriptions):
         raise ValueError("one description per chunk")
 
@@ -73,9 +80,11 @@ def build_from_parts(
     usage = usage if usage is not None else Usage()
     errors = list(errors or [])
     index_dim = embedder.dim * 2 if config.dual_encoding else embedder.dim
-    return _lay_out(
+    out = _lay_out(
         filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress
     )
+    out.document, out.modality = document, modality
+    return out
 
 
 def build_chunks(
@@ -112,9 +121,11 @@ def build_chunks(
         errors = [f"chunk {i}: {type(e).__name__}: {e}" for i, e in desc_errors]
 
     index_dim = embedder.dim * 2 if config.dual_encoding else embedder.dim
-    return _lay_out(
+    out = _lay_out(
         filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress
     )
+    out.document, out.modality = extracted.document, extracted.modality.value
+    return out
 
 
 def _lay_out(

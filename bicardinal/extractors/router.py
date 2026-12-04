@@ -17,6 +17,10 @@ MIME_TO_MODALITY: dict[str, Modality] = {
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": Modality.SHEET,
     "application/vnd.ms-excel.sheet.macroEnabled.12": Modality.SHEET,
     "text/csv": Modality.SHEET,
+    # JSON is text a reader can walk by its keys; libmagic files it outside
+    # text/*.
+    "application/json": Modality.TEXT,
+    "application/x-ndjson": Modality.TEXT,
     "image/png": Modality.IMAGE,
     "image/jpeg": Modality.IMAGE,
     "image/webp": Modality.IMAGE,
@@ -37,6 +41,8 @@ MIME_TO_EXTENSION: dict[str, str] = {
     "application/vnd.ms-excel.sheet.macroEnabled.12": ".xlsm",
     "text/csv": ".csv",
     "text/plain": ".txt",
+    "application/json": ".json",
+    "application/x-ndjson": ".jsonl",
     "image/png": ".png",
     "image/jpeg": ".jpg",
     "image/webp": ".webp",

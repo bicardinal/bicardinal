@@ -216,6 +216,17 @@ class Usage:
 
 
 @dataclass
+class DocumentInfo:
+    """What a collection holds about one file."""
+
+    filename: str
+    modality: str | None  # None for a file with no readable document
+    indexed: bool  # searchable by meaning
+    readable: bool  # has a stored document for read, grep and query
+    n_chunks: int
+
+
+@dataclass
 class AddResult:
     filename: str
     n_chunks: int

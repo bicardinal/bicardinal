@@ -102,11 +102,14 @@ class PdfExtractor(Extractor):
                 )
             except Exception as e:
                 raise ExtractionError(f"PDF OCR failed: {e}", usage=usage) from e
+            texts = [page.markdown for page in pages]
             yield ExtractBatch(
                 index=index,
                 total=len(batches),
-                segments=[page.markdown for page in pages],
+                segments=texts,
                 usage=usage,
+                document={"pages": texts},
+                modality=self.modality,
             )
 
     def extract(self, data: bytes, *, filename: str | None = None) -> ExtractResult:
@@ -118,4 +121,9 @@ class PdfExtractor(Extractor):
                 usage = usage + batch.usage
         except ExtractionError as e:  # keep what earlier batches already billed
             raise ExtractionError(str(e), usage=usage + e.usage) from e
-        return ExtractResult(segments=segments, modality=self.modality, usage=usage)
+        return ExtractResult(
+            segments=segments,
+            modality=self.modality,
+            usage=usage,
+            document={"pages": list(segments)},  # pages[0] is the first page
+        )

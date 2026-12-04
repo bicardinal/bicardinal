@@ -11,6 +11,7 @@ from .collection import Collection
 from .collection import CollectionStatus
 from .extractors.audio import AudioExtractor
 from .extractors.base import ExtractBatch
+from .extractors.base import join_documents
 from .extractors.docx import DocxExtractor
 from .extractors.image import ImageExtractor
 from .extractors.pdf import PdfExtractor
@@ -23,9 +24,12 @@ from .office.exceptions import BicardinalError
 from .office.exceptions import CollectionExists
 from .office.exceptions import CollectionNotFound
 from .office.exceptions import DocumentNotFound
+from .office.exceptions import DocumentNotIndexed
+from .office.exceptions import DocumentNotReadable
 from .office.exceptions import DuplicateDocument
 from .office.exceptions import EmptyFile
 from .office.exceptions import ExtractionError
+from .office.exceptions import QueryError
 from .office.exceptions import UnsupportedFileType
 from .office.pricing import LONG_CONTEXT_INPUT_THRESHOLD
 from .office.pricing import Cost
@@ -33,11 +37,13 @@ from .office.pricing import CostLine
 from .office.pricing import UnknownRate
 from .office.pricing import price
 from .office.types import AddResult
+from .office.types import DocumentInfo
 from .office.types import FileHit
 from .office.types import Modality
 from .office.types import SearchHit
 from .office.types import Chunk
 from .office.types import Usage
+from .reader import ReadResult
 from .services.embedder import make_embedder
 from .services.summarizer import Summarizer
 
@@ -126,25 +132,33 @@ class Bicardinal:
     def _is_collection(self, path: Path) -> bool:
         return path.is_dir() and any(path.iterdir())  # exists, and has store files
 
-    def extract_batches(self, data: bytes, *, start: int = 0) -> Iterator[ExtractBatch]:
+    def extract_batches(
+        self, data: bytes, *, start: int = 0, filename: str | None = None
+    ) -> Iterator[ExtractBatch]:
         """Extract in pieces, yielding each as it lands with its own usage, so
         a caller can keep and bill what it has before the next piece runs and
         resume from ``start`` after a failure. A PDF yields one piece per
         page batch; every other type yields one piece. What a caller gets
-        back from this is what ``Collection.chunk`` and ``describe`` take."""
+        back from this is what ``Collection.chunk`` and ``describe`` take,
+        and each piece's ``document``, put together by ``join_documents``,
+        is what ``ingest_prepared`` and ``add_document`` store for reading.
+        ``filename``, when given, helps read the file as ``ingest`` would:
+        a ``.jsonl`` file is a list of records even when it holds one."""
         modality, _, suggested = self._router.detect(data)
         extractor = self._router._extractors[modality]
         if isinstance(extractor, PdfExtractor):
             yield from extractor.extract_batches(data, start=start)
             return
         if start == 0:
-            result = extractor.extract(data, filename=suggested)
+            result = extractor.extract(data, filename=filename or suggested)
             yield ExtractBatch(
                 index=0,
                 total=1,
                 segments=list(result.segments),
                 usage=result.usage,
                 descriptions=result.prebuilt_descriptions,
+                document=result.document,
+                modality=result.modality,
             )
 
     def extract_text(self, file: str | Path | bytes) -> str:
@@ -192,6 +206,12 @@ class Bicardinal:
 __all__ = [
     "Bicardinal",
     "ExtractBatch",
+    "join_documents",
+    "DocumentInfo",
+    "ReadResult",
+    "DocumentNotIndexed",
+    "DocumentNotReadable",
+    "QueryError",
     "Collection",
     "Config",
     "CollectionStatus",

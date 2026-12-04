@@ -48,3 +48,19 @@ class CollectionExists(BicardinalError):
 
 class CollectionNotFound(BicardinalError):
     """No collection with this name exists."""
+
+
+class DocumentNotIndexed(BicardinalError):
+    """The document was added without indexing, so it cannot be searched by
+    meaning. It can still be read with ``read``, ``grep`` and ``query``."""
+
+
+class DocumentNotReadable(BicardinalError):
+    """The file has no stored readable document, as one added with
+    ``ingest_prepared`` and no ``document``."""
+
+
+class QueryError(BicardinalError):
+    """A ``grep`` pattern or ``query`` expression could not run: it did not
+    compile, took too long, or used too much memory. The message says which,
+    in words meant to be shown to whoever wrote it."""
