@@ -128,13 +128,29 @@ def build_chunks(
     return out
 
 
+def _raw_vectors(raw_texts, descriptions, desc_vecs, embedder):
+    """The raw half of a dual vector. A chunk that is its own description, a
+    sheet row or a chunk indexed without a summary, already has its vector:
+    it is reused, not embedded again. Only the chunks whose description
+    differs are embedded, so a file of self-described chunks costs one pass
+    of the embedder, not two."""
+    differ = [i for i, (raw, desc) in enumerate(zip(raw_texts, descriptions)) if raw != desc]
+    if not differ:
+        return desc_vecs
+    if len(differ) == len(raw_texts):
+        return embedder.embed_documents(raw_texts)
+    raw_vecs = desc_vecs.copy()
+    raw_vecs[differ] = embedder.embed_documents([raw_texts[i] for i in differ])
+    return raw_vecs
+
+
 def _lay_out(
     filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress
 ) -> IngestOutput:
     if raw_texts:
         desc_vecs = embedder.embed_documents(descriptions)  # embed the DESCRIPTION
         if config.dual_encoding:  # also embed raw text; store both as one vector
-            raw_vecs = embedder.embed_documents(raw_texts) # later we can use a different model here.
+            raw_vecs = _raw_vectors(raw_texts, descriptions, desc_vecs, embedder)
             vectors = fuse_documents(desc_vecs, raw_vecs)
         else:
             vectors = desc_vecs

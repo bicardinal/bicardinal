@@ -749,3 +749,51 @@ def test_a_single_piece_type_is_one_batch(store):
     assert len(batches) == 1 and batches[0].total == 1 and batches[0].index == 0
     assert batches[0].segments and batches[0].descriptions is None
     assert list(store.extract_batches(b"plain text", start=1)) == []
+
+
+def test_a_chunk_that_is_its_own_description_is_embedded_once(tmp_path, monkeypatch):
+    """Dual encoding embeds a chunk and its description; when they are the
+    same text, the one vector serves both halves."""
+    monkeypatch.setattr(bicardinal, "OpenAI", FakeOpenAI)
+    monkeypatch.setattr(bicardinal, "Mistral", FakeMistral)
+    store = Bicardinal(
+        tmp_path / "data",
+        config=Config(chunk_size=128, overlap=0.1, dual_encoding=True),
+        openai_api_key="test",
+        mistral_api_key="test",
+    )
+    col = store.create("self_described")
+    chunks = col.chunk(["alpha " * 200, "beta " * 200, "gamma " * 200])
+    assert len(chunks) >= 3
+    embedded: list[str] = []
+    real = col._embedder.embed_documents
+
+    def counting(texts):
+        embedded.extend(texts)
+        return real(texts)
+
+    col._embedder.embed_documents = counting
+    try:
+        col.init("build")
+        col.ingest_prepared("same.txt", chunks, list(chunks))
+        assert embedded == list(chunks)  # one pass, not two
+        embedded.clear()
+        mixed = [chunks[0], "a summary", *chunks[2:]]
+        col.ingest_prepared("mixed.txt", chunks, mixed)
+        # The descriptions, then the one raw chunk whose description differs.
+        assert embedded == [*mixed, chunks[1]]
+        assert col.finalize() == {}
+    finally:
+        col._embedder.embed_documents = real
+    assert col.search(chunks[0][:40], k=1)[0].filename in ("same.txt", "mixed.txt")
+
+    # The reused vector is the vector embedding twice would have made.
+    from bicardinal.office.pipeline import _raw_vectors
+
+    vectors = real(chunks)
+    reused = _raw_vectors(chunks, list(chunks), vectors, col._embedder)
+    assert reused is vectors
+    partial = _raw_vectors(chunks, mixed, real(mixed), col._embedder)
+    import numpy as np
+
+    np.testing.assert_allclose(partial, vectors, atol=1e-5)
