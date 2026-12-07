@@ -63,15 +63,16 @@ class SentenceTransformerEmbedder(Embedder):
         self._doc_prompt = doc_prompt
         self._query_prompt = query_prompt
         self.dim = self._model.get_sentence_embedding_dimension()
-        
+
+        # encode_document and encode_query apply the model's own prompts
+        # when it ships them; a prompt given here overrides them, and is the
+        # only one a model that ships none (the e5 family) gets.
         if hasattr(self._model, "encode_document"):
             self._encode_doc = self._model.encode_document
-            self._doc_prompt = None
         else:
             self._encode_doc = self._model.encode
         if hasattr(self._model, "encode_query"):
             self._encode_query = self._model.encode_query
-            self._query_prompt = None
         else:
             self._encode_query = self._model.encode
 
