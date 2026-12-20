@@ -9,6 +9,8 @@ import numpy as np
 
 from ..extractors.router import Router
 from ..services.chunking import chunk_text
+from ..services.passages import Passage
+from ..services.passages import split_passages
 from ..services.embedder import Embedder
 from ..services.embedder import fuse_documents
 from ..services.summarizer import Summarizer
@@ -45,12 +47,18 @@ def chunk_segments(segments: list[str], *, config: Config) -> list[str]:
     """Window extracted text into the chunks that get described and indexed.
     Deterministic: the same text always chunks the same way, so text kept
     from an earlier run re-chunks identically on resume."""
+    if config.chunking == "passages":
+        return [p.text for p in passages_of(segments, config=config)]
     raw_texts: list[str] = []
     for seg in segments:
         raw_texts.extend(
             chunk_text(seg, chunk_size=config.chunk_size, overlap=config.overlap)
         )
     return raw_texts
+
+
+def passages_of(segments: list[str], *, config: Config) -> list[Passage]:
+    return split_passages(segments, max_size=config.chunk_size)
 
 
 def build_from_parts(
@@ -65,6 +73,7 @@ def build_from_parts(
     on_progress: ProgressFn | None = None,
     document: Any = None,
     modality: str | None = None,
+    passages: list[Passage] | None = None,
 ) -> IngestOutput:
     """The last stage of ingestion from parts a caller already holds: embed
     and lay out the records. ``usage`` and ``errors`` are what producing the
@@ -72,6 +81,8 @@ def build_from_parts(
     ``document`` is the file's readable document, stored with it."""
     if len(raw_texts) != len(descriptions):
         raise ValueError("one description per chunk")
+    if passages is not None and [p.text for p in passages] != raw_texts:
+        raise ValueError("passages must be the chunks' own, in order")
 
     def progress(stage: str, done: int, total: int) -> None:
         if on_progress is not None:
@@ -81,7 +92,7 @@ def build_from_parts(
     errors = list(errors or [])
     index_dim = embedder.dim * 2 if config.dual_encoding else embedder.dim
     out = _lay_out(
-        filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress
+        filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress, passages
     )
     out.document, out.modality = document, modality
     return out
@@ -105,6 +116,7 @@ def build_chunks(
     progress("extract", 1, 1)
     usage = extracted.usage
     errors: list[str] = []
+    passages = None
 
     if (
         extracted.prebuilt_descriptions is not None
@@ -113,7 +125,11 @@ def build_chunks(
         descriptions = extracted.prebuilt_descriptions
         progress("describe", len(raw_texts), len(raw_texts))
     else:  # text/docx/pdf/audio, or a summarized sheet: window, then summarize
-        raw_texts = chunk_segments(extracted.segments, config=config)
+        if config.chunking == "passages":
+            passages = passages_of(extracted.segments, config=config)
+            raw_texts = [p.text for p in passages]
+        else:
+            raw_texts = chunk_segments(extracted.segments, config=config)
         descriptions, desc_usage, desc_errors = summarizer.describe(
             raw_texts, on_tick=lambda d, t: progress("describe", d, t)
         )
@@ -122,7 +138,7 @@ def build_chunks(
 
     index_dim = embedder.dim * 2 if config.dual_encoding else embedder.dim
     out = _lay_out(
-        filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress
+        filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress, passages
     )
     out.document, out.modality = extracted.document, extracted.modality.value
     return out
@@ -145,7 +161,7 @@ def _raw_vectors(raw_texts, descriptions, desc_vecs, embedder):
 
 
 def _lay_out(
-    filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress
+    filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress, passages=None
 ) -> IngestOutput:
     if raw_texts:
         desc_vecs = embedder.embed_documents(descriptions)  # embed the DESCRIPTION
@@ -169,6 +185,9 @@ def _lay_out(
         )
         for i in range(len(raw_texts))
     ]
+    for record, p in zip(records, passages or []):
+        record.start, record.end = p.start, p.end
+        record.headings, record.table_header = p.headings, p.table_header
     return IngestOutput(
         chunk_ids=chunk_ids,
         vectors=vectors,

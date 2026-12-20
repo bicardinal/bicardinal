@@ -70,6 +70,23 @@ col.search_in_file("conclusion", "report.pdf", k=5)
 col = store.open("docs")
 ```
 
+## Search by words
+
+Names, terms and quoted phrases are often found better by their words than by
+meaning. Turn both settings on before creating a collection:
+
+```python
+store = Bicardinal("data", config=Config(chunking="passages", keywords=True))
+
+for hit in col.search_keywords("béchamel nutmeg", k=5):
+    print(hit.filename, hit.start, hit.headings, hit.raw_text[:80])
+
+col.search_keywords("nutmeg", filenames=["sauces.md"])
+```
+
+`chunking="passages"` cuts at headings, paragraphs and sentences instead of
+every so many tokens, and each hit says where it is and what it is under.
+
 ## Read exactly
 
 Every file is also kept as a readable document, its exact content with its

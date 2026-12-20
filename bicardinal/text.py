@@ -7,6 +7,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from brinicle import split_words
+
 # What Unicode keeps apart but writers do not: Persian and Arabic forms of one
 # letter. Alef and the hamza letters need no entry, since their marks are
 # separated by decomposition and dropped with the other marks.
@@ -19,7 +21,13 @@ _LETTERS = {
     "\u200c": " ",  # splits a word from its ending, which may also be spaced
     "_": " ",
 }
-_WORD = re.compile(r"\w+")
+
+# Arabic writes "the", and "and the", "with the" and so on, as part of the word.
+ARTICLES = ("ال", "وال", "بال", "فال", "كال", "لل")
+# Thai, Lao, Burmese, Khmer, Japanese and Chinese, written without spaces.
+_RUN = r"\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff"
+_RUNS = re.compile(rf"[{_RUN}]+|[^{_RUN}]+")
+UNSPACED = re.compile(rf"[{_RUN}]")
 
 
 def _is_optional_mark(ch: str) -> bool:
@@ -57,4 +65,30 @@ def normalize(text: str) -> str:
 
 def words(text: str) -> list[str]:
     """The normalized words of ``text``, in order."""
-    return _WORD.findall(normalize(text))
+    return split_words(normalize(text))
+
+
+def without_article(word: str) -> str:
+    for article in ARTICLES:
+        if word.startswith(article) and len(word) - len(article) >= 3:
+            return word[len(article):]
+    return word
+
+
+def keywords(text: str, *, query: bool = False) -> str:
+    """``text`` as a keyword index takes it: its words, apart by spaces.
+    Where a script has no spaces, each pair of neighbouring letters stands
+    for a word, and a passage also has each letter, for a query of one."""
+    out: list[str] = []
+    for word in words(text):
+        if not UNSPACED.search(word):
+            out.append(without_article(word))
+            continue
+        for run in _RUNS.findall(word):
+            if not UNSPACED.match(run):
+                out.append(run)
+                continue
+            if len(run) == 1 or not query:
+                out.extend(run)
+            out.extend(run[i : i + 2] for i in range(len(run) - 1))
+    return " ".join(out)

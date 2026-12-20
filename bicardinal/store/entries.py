@@ -2,21 +2,18 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from pathlib import Path
 
 import brinicle
 
 from ..office.types import CatalogEntry
+from ..text import ARTICLES
+from ..text import UNSPACED
+from ..text import without_article
 from ..text import words
 
 _OTHER_WEIGHT = 0.5  # a word found outside the title, against one in it
 _WHOLE, _START, _INSIDE = 1.0, 0.7, 0.4
-
-# Arabic writes "the", and "and the", "with the" and so on, as part of the word.
-_ARTICLES = ("ال", "وال", "بال", "فال", "كال", "لل")
-# Written without spaces, so a short word is normally found inside a run.
-_UNSPACED = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]")
 
 
 class EntryStore:
@@ -64,14 +61,7 @@ def _searchable(*texts: str) -> str:
 
 
 def _query_words(query: str) -> list[str]:
-    out = []
-    for word in words(query):
-        for article in _ARTICLES:
-            if word.startswith(article) and len(word) - len(article) >= 3:
-                word = word[len(article):]
-                break
-        out.append(word)
-    return list(dict.fromkeys(out))
+    return list(dict.fromkeys(without_article(w) for w in words(query)))
 
 
 def _closeness(word: str, text: str) -> float:
@@ -79,12 +69,13 @@ def _closeness(word: str, text: str) -> float:
         return 0.0
     if f" {word} " in text:
         return _WHOLE
-    if "\u0600" <= word[0] <= "\u06ff" and any(f" {a}{word} " in text for a in _ARTICLES):
+    if "\u0600" <= word[0] <= "\u06ff" and any(f" {a}{word} " in text for a in ARTICLES):
         return _WHOLE
     if f" {word}" in text:
         return _START
-    # "in" is inside "cooking", which says nothing.
-    return _INSIDE if len(word) >= 3 or _UNSPACED.search(word) else 0.0
+    # "in" is inside "cooking", which says nothing. Where there are no spaces,
+    # a short word is normally found inside a run.
+    return _INSIDE if len(word) >= 3 or UNSPACED.search(word) else 0.0
 
 
 def search_entries(entries: list[CatalogEntry], query: str) -> list[CatalogEntry]:

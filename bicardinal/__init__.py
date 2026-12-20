@@ -29,6 +29,7 @@ from .office.exceptions import DocumentNotReadable
 from .office.exceptions import DuplicateDocument
 from .office.exceptions import EmptyFile
 from .office.exceptions import ExtractionError
+from .office.exceptions import KeywordsNotEnabled
 from .office.exceptions import QueryError
 from .office.exceptions import UnsupportedFileType
 from .office.pricing import LONG_CONTEXT_INPUT_THRESHOLD
@@ -47,6 +48,7 @@ from .office.types import Chunk
 from .office.types import Usage
 from .reader import ReadResult
 from .services.embedder import make_embedder
+from .services.passages import Passage
 from .services.summarizer import Summarizer
 
 
@@ -216,6 +218,8 @@ __all__ = [
     "DocumentNotIndexed",
     "DocumentNotReadable",
     "QueryError",
+    "KeywordsNotEnabled",
+    "Passage",
     "Collection",
     "Config",
     "CollectionStatus",

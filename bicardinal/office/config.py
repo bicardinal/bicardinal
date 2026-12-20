@@ -16,6 +16,10 @@ class Config:
     # chunking
     chunk_size: int = 512
     overlap: float = 0.1
+    # "windows" cuts every chunk_size tokens, overlapping. "passages" cuts at
+    # headings, paragraphs and sentences, across pages, at up to chunk_size
+    # tokens and without overlap.
+    chunking: str = "windows"
 
     # spreadsheets: describe each run of rows with the summarizer (billed), or
     # index the row text as its own description (free)
@@ -58,6 +62,10 @@ class Config:
 
     # stores
     shard_count: int = 1
+
+    # keep a keyword index, for Collection.search_keywords. Decided when a
+    # collection is created: one made without it stays without it.
+    keywords: bool = False
 
     # search
     default_k: int = 10

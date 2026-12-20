@@ -24,6 +24,12 @@ class ChunkRecord:
     description: str # the text we actually embed
     filename: str
     chunk_index: int
+    # Where it is and what it is under, for a chunk cut as a passage. A place
+    # is a segment of the file, such as a page, and a character in it.
+    start: tuple[int, int] | None = None
+    end: tuple[int, int] | None = None
+    headings: list[str] | None = None
+    table_header: str | None = None
 
 
 @dataclass
@@ -33,7 +39,12 @@ class SearchHit:
     chunk_index: int
     raw_text: str
     description: str
-    score: float # brinicle distance; smaller = closer
+    score: float # smaller = better: brinicle distance, or BM25 below zero for a keyword search
+    # see ChunkRecord
+    start: tuple[int, int] | None = None
+    end: tuple[int, int] | None = None
+    headings: list[str] | None = None
+    table_header: str | None = None
 
 @dataclass
 class Chunk:
@@ -42,6 +53,11 @@ class Chunk:
     chunk_index: int
     raw_text: str
     description: str
+    # see ChunkRecord
+    start: tuple[int, int] | None = None
+    end: tuple[int, int] | None = None
+    headings: list[str] | None = None
+    table_header: str | None = None
 
 @dataclass
 class FileHit:

@@ -836,7 +836,7 @@ its raw text as its description. Call it on only the chunks you still lack.
 #### ingest_prepared
 
 ```python
-ingest_prepared(filename, raw_texts, descriptions, *, usage=None, errors=None, on_progress=None, document=None, modality=None) -> AddResult
+ingest_prepared(filename, raw_texts, descriptions, *, usage=None, errors=None, on_progress=None, document=None, modality=None, passages=None) -> AddResult
 ```
 
 Add a file from chunks and descriptions you already hold: embed, write, and
@@ -845,6 +845,8 @@ the parts cost and is counted on the handle and returned in the result.
 `document` is the file's readable document, from
 [`join_documents`](#join_documents), and `modality` its kind, such as
 `"pdf"`; without a document the file is searchable but not readable.
+`passages` are what `col.passages(segments)` returned, when `raw_texts` are
+their texts; they give each chunk its place and headings.
 Raises `DuplicateDocument` for a name already in the collection and
 `ValueError` when the two lists differ in length.
 
@@ -941,6 +943,48 @@ top-`k`, as if `search_in_file` had been called for it.
 Returns a dict mapping each filename to its list of [`SearchHit`](#searchhit),
 in the order the names were given. Raises `DocumentNotFound`, naming every
 missing file, before any search runs.
+
+#### search_keywords
+
+```python
+search_keywords(query, k=None, *, filenames=None, rescore=None) -> list[SearchHit]
+```
+
+The chunks that hold any word of the query, best first. Case, accents, vowel
+marks and letter variants make no difference. Nothing is embedded or billed,
+and a file is found as soon as it is added, before `finalize`.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `query` | str | required | The words to search for. |
+| `k` | int or None | `None` | Maximum number of hits. Falls back to `Config.default_k`. |
+| `filenames` | list of str or None | `None` | Search only these files. |
+| `rescore` | int, float or None | `None` | In a search over more than 20,000 chunks, how many of the best are scored again by every word of the query, common ones included: a number, or a fraction of those found. By default a tenth, between 100 and 300. |
+
+`score` is the BM25 score below zero, so a smaller one is better, as in every
+search. It cannot be compared with the score of a search by meaning. Raises
+`KeywordsNotEnabled` for a collection created without `Config(keywords=True)`,
+`DocumentNotFound` and `DocumentNotIndexed`.
+
+#### catalog
+
+```python
+catalog(query=None, *, limit=50, offset=0) -> CatalogPage
+```
+
+The files of the collection with their titles, descriptions and metadata, in
+the order added, or those that match `query`, best first. `limit=None` returns
+them all. The page has `entries`, `total` and `next_offset`, which is None at
+the end.
+
+#### set_entry
+
+```python
+set_entry(filename, *, title=..., description=..., metadata=...) -> None
+```
+
+Set what `catalog` says about a file. Only what is given changes, and None
+removes it. The file is not indexed again.
 
 #### embed_query
 
@@ -1129,7 +1173,14 @@ Chunking:
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `chunk_size` | int | `512` | Maximum size of each chunk, measured in tokens. |
-| `overlap` | float | `0.1` | Fraction of overlap between neighboring chunks, from 0 up to but not including 1. |
+| `overlap` | float | `0.1` | Fraction of overlap between neighboring chunks, from 0 up to but not including 1. Not used by `"passages"`. |
+| `chunking` | str | `"windows"` | `"windows"` cuts every `chunk_size` tokens. `"passages"` cuts at headings, paragraphs and sentences, across pages, at up to `chunk_size` tokens, and each chunk knows its place and headings. |
+
+Keyword search:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `keywords` | bool | `False` | Keep a keyword index, for [`search_keywords`](#search_keywords). Decided when a collection is created. Needs SQLite 3.43 or later. |
 
 Spreadsheets:
 
@@ -1206,7 +1257,7 @@ Returned by `ingest`.
 
 #### SearchHit
 
-Returned by `search`, `search_in_file`, and `search_in_files`, and held inside `FileHit`.
+Returned by `search`, `search_in_file`, `search_in_files` and `search_keywords`, and held inside `FileHit`.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -1216,6 +1267,9 @@ Returned by `search`, `search_in_file`, and `search_in_files`, and held inside `
 | `raw_text` | str | Original chunk text. |
 | `description` | str | Generated description that was embedded. |
 | `score` | float | Distance from the query. Smaller is closer. |
+| `start`, `end` | tuple or None | Where the chunk starts and ends: the segment of the file, such as a page, counted from 0, and the character in it. Only with `chunking="passages"`, as the two below. |
+| `headings` | list of str or None | The headings the chunk is under, outermost first. |
+| `table_header` | str or None | The column names of the table the chunk starts inside. |
 
 #### FileHit
 

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from brinicle import KeywordIndex
 
 from . import reader
 from .reader import check_document
@@ -17,11 +18,13 @@ from .office.exceptions import DocumentNotIndexed
 from .office.exceptions import DocumentNotReadable
 from .office.exceptions import DuplicateDocument
 from .office.exceptions import ExtractionError
+from .office.exceptions import KeywordsNotEnabled
 from .office.pipeline import IngestOutput
 from .office.pipeline import ProgressFn
 from .office.pipeline import build_chunks
 from .office.pipeline import build_from_parts
 from .office.pipeline import chunk_segments
+from .office.pipeline import passages_of
 from .office.types import AddResult
 from .office.types import Modality
 from .office.types import CatalogPage
@@ -29,9 +32,11 @@ from .office.types import DocumentInfo
 from .office.types import FileHit
 from .office.types import SearchHit
 from .office.types import Chunk
+from .office.types import ChunkRecord
 from .office.types import Usage
 from .services.embedder import Embedder
 from .services.embedder import fuse_query
+from .services.passages import Passage
 from .services.summarizer import Summarizer
 from .store.catalog import FILES_KEY
 from .store.catalog import Catalog
@@ -41,6 +46,7 @@ from .store.entries import EntryStore
 from .store.entries import search_entries
 from .store.index import Index
 from .store.payload import PayloadStore
+from .text import keywords as keyword_text
 
 
 @dataclass
@@ -77,6 +83,22 @@ def _store_shards(path: Path) -> int | None:
     if not manifest.is_file():
         return None
     return int(json.loads(manifest.read_text())["shard_count"])
+
+
+def _record_keywords(record: ChunkRecord) -> str:
+    """What a chunk is found by: its text, and the headings and column names
+    above it that its text does not repeat."""
+    above = [h for h in (*(record.headings or []), record.table_header or "") if h not in record.raw_text]
+    return keyword_text("\n".join([*above, record.raw_text]))
+
+
+def _place(record: ChunkRecord) -> dict[str, Any]:
+    return {
+        "start": tuple(record.start) if record.start else None,
+        "end": tuple(record.end) if record.end else None,
+        "headings": record.headings,
+        "table_header": record.table_header,
+    }
 
 
 def _check_name(filename: str) -> None:
@@ -126,8 +148,11 @@ class Collection:
         summarizer: Summarizer,
         router: Router,
     ) -> None:
+        if config.chunking not in ("windows", "passages"):
+            raise ValueError(f"unknown chunking {config.chunking!r}; 'windows' or 'passages'")
         self._path = Path(path)
         self._path.mkdir(parents=True, exist_ok=True)
+        is_new = not any(self._path.iterdir())
         self._config = config
         self._embedder = embedder
         self._summarizer = summarizer
@@ -165,6 +190,9 @@ class Collection:
             self._path / "entries",
             shard_count=_store_shards(self._path / "entries") or config.shard_count,
         )
+        self._keywords: KeywordIndex | None = None
+        if (self._path / "keywords").is_dir() or (is_new and config.keywords):
+            self._keywords = KeywordIndex().init(self._path / "keywords")
         self._failed: list[_FailedDoc] = []  # write failures, repaired at finalize
         self._usage = Usage()  # everything billed since this handle was opened
 
@@ -176,6 +204,12 @@ class Collection:
         if out.records:
             (self._payload.upsert if upsert else self._payload.insert)(
                 dict(zip(out.chunk_ids, out.records))
+            )
+        if self._keywords is not None:
+            # What an interrupted write of this file left behind goes first.
+            self._keywords.delete(filename)
+            self._keywords.add(
+                out.chunk_ids, [_record_keywords(r) for r in out.records], group=filename
             )
         if out.document is not None:
             self._documents.put(
@@ -200,6 +234,7 @@ class Collection:
                     raw_text=rec.raw_text,
                     description=rec.description,
                     score=dist,
+                    **_place(rec),
                 )
             )
         return out
@@ -307,6 +342,11 @@ class Collection:
         so text kept from an earlier run chunks the same way on resume."""
         return chunk_segments(segments, config=self._config)
 
+    def passages(self, segments: list[str]) -> list[Passage]:
+        """The same chunks as ``chunk`` when ``chunking`` is "passages", each
+        with its place and the headings above it, for ``ingest_prepared``."""
+        return passages_of(segments, config=self._config)
+
     def describe(
         self,
         chunks: list[str],
@@ -336,6 +376,7 @@ class Collection:
         on_progress: ProgressFn | None = None,
         document: Any = None,
         modality: str | None = None,
+        passages: list[Passage] | None = None,
     ) -> AddResult:
         """Add a file from chunks and descriptions the caller already holds,
         the way ``ingest`` adds one from bytes: embed, write, and stage for
@@ -345,7 +386,9 @@ class Collection:
         the parts cost; it is counted on this handle and returned.
         ``document`` is its readable document, as ``extract_batches`` yields
         it in pieces and ``join_documents`` puts them together; without one
-        the file is searchable but not readable."""
+        the file is searchable but not readable. ``passages`` are what
+        ``passages()`` returned, when ``raw_texts`` are their texts; they give
+        each chunk its place and headings."""
         if self._taken(filename):
             raise DuplicateDocument(filename)
         _check_name(filename)
@@ -362,6 +405,7 @@ class Collection:
             on_progress=on_progress,
             document=document,
             modality=modality,
+            passages=passages,
         )
         out.encoded = encoded
         return self._stage(filename, out, on_progress)
@@ -453,6 +497,37 @@ class Collection:
         hits = self._index.search_with_distance(qvec, k, n_jobs=n_jobs, efs=efs)
         return self._project(hits)
 
+    def search_keywords(
+        self,
+        query: str,
+        k: int | None = None,
+        *,
+        filenames: list[str] | None = None,
+        rescore: int | float | None = None,
+    ) -> list[SearchHit]:
+        """The chunks that hold any word of ``query``, best first, in all
+        files or only in ``filenames``. Case, accents, vowel marks and letter
+        variants make no difference. Nothing is embedded or billed, and a
+        file is found as soon as it is added, before ``finalize``.
+
+        ``rescore`` is how many of the best chunks a large search scores
+        again by every word of the query, as a number or as a fraction of
+        those found; see ``brinicle.KeywordIndex.search``.
+
+        Raises KeywordsNotEnabled for a collection without a keyword index."""
+        if self._keywords is None:
+            raise KeywordsNotEnabled("created without a keyword index; set Config(keywords=True) before creating one")
+        if filenames is not None:
+            self._check_searchable(filenames)
+        hits = self._keywords.search(
+            keyword_text(query, query=True),
+            k if k is not None else self._config.default_k,
+            groups=filenames,
+            text_of=lambda ids: [None if r is None else _record_keywords(r) for r in self._payload.get(ids)],
+            rescore=rescore,
+        )
+        return self._project([(chunk_id, -score) for chunk_id, score in hits])
+
     def _scoped_hits(
         self,
         qvec: np.ndarray,
@@ -499,6 +574,14 @@ class Collection:
         qvec = self._embed_query(query, fusion_weight)
         return self._scoped_hits(qvec, filename, k, n_jobs=n_jobs, efs=efs, exact=exact)
 
+    def _check_searchable(self, filenames: list[str]) -> None:
+        missing = [f for f in filenames if not self._catalog.has_file(f)]
+        if missing:
+            raise DocumentNotFound(", ".join(missing))
+        unindexed = [f for f in filenames if not self._indexed(f)]
+        if unindexed:
+            raise DocumentNotIndexed(", ".join(unindexed))
+
     def search_in_files(
         self,
         query: str | np.ndarray,
@@ -515,12 +598,7 @@ class Collection:
         Returns ``{filename: hits}`` in the order given. Every name is checked
         before any search runs, so an unknown file fails the whole call.
         """
-        missing = [f for f in filenames if not self._catalog.has_file(f)]
-        if missing:
-            raise DocumentNotFound(", ".join(missing))
-        unindexed = [f for f in filenames if not self._indexed(f)]
-        if unindexed:
-            raise DocumentNotIndexed(", ".join(unindexed))
+        self._check_searchable(filenames)
         if not self._has_index():
             return {f: [] for f in dict.fromkeys(filenames)}
         k = k if k is not None else self._config.default_k
@@ -576,6 +654,8 @@ class Collection:
         ids = self._catalog.get_ids(filename)
         self._index.delete(ids)
         self._payload.delete(ids)
+        if self._keywords is not None:
+            self._keywords.delete(filename)
         self._documents.delete(filename)
         self._entries.delete(filename)
         self._catalog.delete_file(
@@ -600,6 +680,7 @@ class Collection:
                 chunk_index=rec.chunk_index,
                 raw_text=rec.raw_text,
                 description=rec.description,
+                **_place(rec),
             )
             for cid, rec in zip(ids, records)
             if rec is not None
@@ -802,6 +883,8 @@ class Collection:
         self._payload.close()
         self._documents.close()
         self._entries.close()
+        if self._keywords is not None:
+            self._keywords.close()
         self._catalog.close()
 
     def destroy(self) -> None:
@@ -809,6 +892,8 @@ class Collection:
         self._payload.destroy()
         self._documents.destroy()
         self._entries.destroy()
+        if self._keywords is not None:
+            self._keywords.destroy()
         self._catalog.destroy()
 
     def __enter__(self) -> "Collection":

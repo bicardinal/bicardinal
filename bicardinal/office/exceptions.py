@@ -60,6 +60,11 @@ class DocumentNotReadable(BicardinalError):
     ``ingest_prepared`` and no ``document``."""
 
 
+class KeywordsNotEnabled(BicardinalError):
+    """The collection was created without a keyword index: ``keywords`` was
+    off in the config."""
+
+
 class QueryError(BicardinalError):
     """A ``grep`` pattern or ``query`` expression could not run: it did not
     compile, took too long, or used too much memory. The message says which,
