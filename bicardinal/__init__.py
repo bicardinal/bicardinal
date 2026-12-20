@@ -37,6 +37,8 @@ from .office.pricing import CostLine
 from .office.pricing import UnknownRate
 from .office.pricing import price
 from .office.types import AddResult
+from .office.types import CatalogEntry
+from .office.types import CatalogPage
 from .office.types import DocumentInfo
 from .office.types import FileHit
 from .office.types import Modality
@@ -207,6 +209,8 @@ __all__ = [
     "Bicardinal",
     "ExtractBatch",
     "join_documents",
+    "CatalogEntry",
+    "CatalogPage",
     "DocumentInfo",
     "ReadResult",
     "DocumentNotIndexed",

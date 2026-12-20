@@ -24,6 +24,7 @@ from .office.pipeline import build_from_parts
 from .office.pipeline import chunk_segments
 from .office.types import AddResult
 from .office.types import Modality
+from .office.types import CatalogPage
 from .office.types import DocumentInfo
 from .office.types import FileHit
 from .office.types import SearchHit
@@ -36,6 +37,8 @@ from .store.catalog import FILES_KEY
 from .store.catalog import Catalog
 from .store.documents import DocumentStore
 from .store.documents import StoredDocument
+from .store.entries import EntryStore
+from .store.entries import search_entries
 from .store.index import Index
 from .store.payload import PayloadStore
 
@@ -96,6 +99,23 @@ def _check_modality(modality) -> str | None:
         ) from None
 
 
+_KEEP: Any = object()  # an argument left out, where None means "remove"
+
+
+def _check_entry_text(name: str, value: Any) -> None:
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{name} must be text or None, not {type(value).__name__}")
+
+
+def _check_metadata(metadata: Any) -> None:
+    if metadata is None:
+        return
+    if not isinstance(metadata, dict) or not all(
+        isinstance(k, str) and isinstance(v, (str, int, float, bool)) for k, v in metadata.items()
+    ):
+        raise ValueError("metadata must map text to text, numbers or booleans")
+
+
 class Collection:
     def __init__(
         self,
@@ -140,6 +160,10 @@ class Collection:
         self._documents = DocumentStore(
             self._path / "documents",
             shard_count=_store_shards(self._path / "documents") or config.shard_count,
+        )
+        self._entries = EntryStore(
+            self._path / "entries",
+            shard_count=_store_shards(self._path / "entries") or config.shard_count,
         )
         self._failed: list[_FailedDoc] = []  # write failures, repaired at finalize
         self._usage = Usage()  # everything billed since this handle was opened
@@ -553,6 +577,7 @@ class Collection:
         self._index.delete(ids)
         self._payload.delete(ids)
         self._documents.delete(filename)
+        self._entries.delete(filename)
         self._catalog.delete_file(
             filename
         )  # catalog last: file stays consistent until purge completes
@@ -582,6 +607,58 @@ class Collection:
         chunks.sort(key=lambda c: c.chunk_index)
         stop = None if limit is None else start + limit
         return chunks[start:stop]
+
+    # --- catalog ------------------------------------------------------------
+
+    def catalog(
+        self, query: str | None = None, *, limit: int | None = 50, offset: int = 0
+    ) -> CatalogPage:
+        """What is in the collection: each file with its title, and its
+        description and metadata where it was given them. Without a ``query``,
+        every file in the order it was added. With one, the files that hold
+        any of its words in those fields or the filename, best first; case,
+        accents, vowel marks and letter variants make no difference.
+
+        At most ``limit`` entries are returned, starting at ``offset``; None
+        returns them all. ``total`` on the result says how many there are.
+        This searches what files are called, not what they say: for that, see
+        ``search`` and ``most_similar_files``."""
+        if limit is not None and limit < 1:
+            raise ValueError("limit must be at least 1, or None for every entry")
+        if offset < 0:
+            raise ValueError("offset must not be negative")
+        stop = None if limit is None else offset + limit
+        files = self._catalog.get_files()
+        if query is None or not query.strip():
+            return CatalogPage(self._entries.get(files[offset:stop]), len(files), offset)
+        found = search_entries(self._entries.get(files), query)
+        return CatalogPage(found[offset:stop], len(found), offset)
+
+    def set_entry(
+        self,
+        filename: str,
+        *,
+        title: str | None = _KEEP,
+        description: str | None = _KEEP,
+        metadata: dict[str, str | int | float | bool] | None = _KEEP,
+    ) -> None:
+        """Say what a file is, for ``catalog``. Only what is given changes,
+        and None removes it; ``metadata`` is replaced whole. Written at once,
+        and the file is not indexed again."""
+        if not self._taken(filename):
+            raise DocumentNotFound(filename)
+        changes = {}
+        if title is not _KEEP:
+            _check_entry_text("title", title)
+            changes["title"] = title
+        if description is not _KEEP:
+            _check_entry_text("description", description)
+            changes["description"] = description
+        if metadata is not _KEEP:
+            _check_metadata(metadata)
+            changes["metadata"] = metadata
+        if changes:
+            self._entries.update(filename, changes)
 
     # --- documents ----------------------------------------------------------
 
@@ -724,12 +801,14 @@ class Collection:
         self._index.close()
         self._payload.close()
         self._documents.close()
+        self._entries.close()
         self._catalog.close()
 
     def destroy(self) -> None:
         self._index.destroy()
         self._payload.destroy()
         self._documents.destroy()
+        self._entries.destroy()
         self._catalog.destroy()
 
     def __enter__(self) -> "Collection":

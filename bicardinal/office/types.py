@@ -227,6 +227,31 @@ class DocumentInfo:
 
 
 @dataclass
+class CatalogEntry:
+    """One file as the catalog lists it."""
+
+    filename: str  # its id in the collection
+    title: str  # the filename when no title was given
+    description: str | None = None
+    metadata: dict[str, str | int | float | bool] = field(default_factory=dict)
+
+
+@dataclass
+class CatalogPage:
+    """Part of a catalog, or of what a search in it found."""
+
+    entries: list[CatalogEntry]
+    total: int  # how many there are in all, here or on other pages
+    offset: int = 0
+
+    @property
+    def next_offset(self) -> int | None:
+        """The ``offset`` that continues after this page; None at the end."""
+        end = self.offset + len(self.entries)
+        return end if self.entries and end < self.total else None
+
+
+@dataclass
 class AddResult:
     filename: str
     n_chunks: int

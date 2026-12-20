@@ -89,6 +89,21 @@ col.query("manual.json", ".pages | length")    # jq, sandboxed
 PDFs read as pages, sheets as rows, audio as timed segments. Every answer
 fits a token budget and says how to read the rest.
 
+## Know what is there
+
+Every collection has a catalog: its files, with a title, a description and
+metadata where you give them. All three are optional.
+
+```python
+col.set_entry("pb7.pdf", title="Professional Baking", description="Doughs, cakes, pastry",
+              metadata={"author": "Wayne Gisslen"})
+
+page = col.catalog(limit=50)                   # in the order added
+col.catalog(limit=50, offset=page.next_offset or 0)
+col.catalog("baking gisslen", limit=10)        # best match first
+col.catalog(limit=None)                        # everything
+```
+
 See [`examples/quickstart.py`](examples/quickstart.py) for a fuller tour.
 
 ## License
