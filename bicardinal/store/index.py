@@ -25,6 +25,11 @@ def _build_lexical_config() -> brinicle.LexicalConfig:
     return cfg
 
 
+def _unit(vector: np.ndarray) -> np.ndarray:
+    """``vector`` at length 1: the index is told that all of them are."""
+    return vector / max(float(np.sqrt(vector @ vector)), 1e-12)
+
+
 class Index:
     def __init__(
         self,
@@ -56,7 +61,7 @@ class Index:
 
     def ingest(self, chunk_id: str, vector: np.ndarray, filename: str) -> None:
         assert vector.shape == (self._vector_dim,), "vector dim mismatch"
-        self._engine.ingest(chunk_id, "", category=filename, vector=vector)
+        self._engine.ingest(chunk_id, "", category=filename, vector=_unit(vector))
 
     def finalize(self) -> None:
         self._engine.finalize()
@@ -86,7 +91,7 @@ class Index:
             efs=efs,
             threshold=threshold,
             category=category,
-            vector=vector,
+            vector=_unit(vector),
             n_jobs=n_jobs,
         )
 

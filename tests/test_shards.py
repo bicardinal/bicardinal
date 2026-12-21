@@ -3,8 +3,11 @@ from __future__ import annotations
 import json
 
 import bicardinal
+import numpy as np
+import pytest
 from bicardinal import Bicardinal
 from bicardinal import Config
+from bicardinal.store.index import Index
 from test_e2e import FakeMistral
 from test_e2e import FakeOpenAI
 
@@ -85,3 +88,27 @@ def test_a_collection_reopens_at_the_shards_it_was_built_with(tmp_path, monkeypa
     assert _shards_on_disk(tmp_path / "old") == (1, 1, 1)
     assert col.search("late document topic 9", k=1)[0].filename == "late.txt"
     col.close()
+
+
+def test_index_takes_vectors_of_any_length(tmp_path):
+    """The index scores as if every vector had length 1, so it makes them so."""
+    rng = np.random.default_rng(0)
+    vectors = rng.normal(size=(300, 16)).astype(np.float32)
+    found = []
+    for name, scale in (("unit", 1 / np.linalg.norm(vectors, axis=1)), ("other", rng.uniform(0.01, 50, 300))):
+        index = Index(tmp_path / name, 16)
+        index.init("build")
+        for i, v in enumerate(vectors * scale[:, None].astype(np.float32)):
+            index.ingest(f"c{i}", v, f"file {i % 3}")
+        index.finalize()
+        assert "lexical.vector_normalized=1" in next(tmp_path.glob(f"{name}*manifest*")).read_text()
+        for length in (1.0, 7.0):
+            q = vectors[5] / np.linalg.norm(vectors[5]) * length
+            found.append(dict(index.search_with_distance(q, k=10, efs=300)))
+            assert found[-1]["c5"] == pytest.approx(0, abs=1e-5)
+            found.append(dict(index.search_with_distance(q, k=10, efs=300, category="file 1", threshold=2.0)))
+            assert {int(c[1:]) % 3 for c in found[-1]} == {1}
+        index.close()
+    for whole, scoped in zip(found[2::2], found[3::2]):
+        assert whole == pytest.approx(found[0], abs=1e-5)
+        assert scoped == pytest.approx(found[1], abs=1e-5)
