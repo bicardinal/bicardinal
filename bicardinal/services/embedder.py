@@ -10,16 +10,16 @@ from ..office.pricing import embedding_usage
 from ..office.types import Usage
 
 
-def _l2_normalize(vectors: np.ndarray) -> np.ndarray:
+def normalized(vectors: np.ndarray) -> np.ndarray:
     norms = np.linalg.norm(vectors, axis=-1, keepdims=True)
     np.maximum(norms, 1e-12, out=norms)
     return vectors / norms
 
 def fuse_documents(desc_vecs: np.ndarray, raw_vecs: np.ndarray) -> np.ndarray:
-    return _l2_normalize(np.concatenate([desc_vecs, raw_vecs], axis=-1))
+    return normalized(np.concatenate([desc_vecs, raw_vecs], axis=-1))
 
 def fuse_query(q_vec: np.ndarray, weight: float) -> np.ndarray:
-    return _l2_normalize(
+    return normalized(
         np.concatenate([weight * q_vec, (1.0 - weight) * q_vec], axis=-1)
     )
 
@@ -146,7 +146,7 @@ class VoyageAIEmbedder(Embedder):
                     tokens=int(getattr(result, "total_tokens", 0) or 0),
                 )
         vectors = np.asarray(rows, dtype=np.float32)
-        return _l2_normalize(vectors) if self._normalize else vectors
+        return normalized(vectors) if self._normalize else vectors
 
     def embed_documents(self, texts: list[str]) -> np.ndarray:
         if not texts:

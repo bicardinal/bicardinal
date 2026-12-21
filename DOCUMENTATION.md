@@ -418,6 +418,21 @@ that fails raises `ExtractionError` carrying only its own usage; what was
 yielded before is yours. `ingest_prepared` costs nothing beyond embedding,
 which is local, and stages the file for `finalize` exactly as `ingest` does.
 
+### Add files whose vectors you already have
+
+Embedding a large library costs money and time, so it is often done once and
+elsewhere. Read one file's chunks and vectors at a time: `ingest_prepared`
+writes them to disk at once, and `finalize` builds the index from there when
+all are written, so the library never has to fit in memory.
+
+```python
+col.init("insert")
+for name in names:
+    chunks, vectors = read_from_disk(name)
+    col.ingest_prepared(name, chunks, vectors=vectors)
+col.finalize()
+```
+
 ### Index a spreadsheet
 
 A workbook or a CSV file is ingested like any other file. It is read as rows,
@@ -836,7 +851,7 @@ its raw text as its description. Call it on only the chunks you still lack.
 #### ingest_prepared
 
 ```python
-ingest_prepared(filename, raw_texts, descriptions, *, usage=None, errors=None, on_progress=None, document=None, modality=None, passages=None) -> AddResult
+ingest_prepared(filename, raw_texts, descriptions=None, *, usage=None, errors=None, on_progress=None, document=None, modality=None, passages=None, vectors=None) -> AddResult
 ```
 
 Add a file from chunks and descriptions you already hold: embed, write, and
@@ -847,8 +862,29 @@ the parts cost and is counted on the handle and returned in the result.
 `"pdf"`; without a document the file is searchable but not readable.
 `passages` are what `col.passages(segments)` returned, when `raw_texts` are
 their texts; they give each chunk its place and headings.
+Without `descriptions`, each chunk is its own description. `vectors` is an
+array with one row for each chunk, for vectors you already have: they are used
+as they are, brought to length 1, and nothing is embedded or billed. They must
+come from the model the collection embeds its queries with. Only their size can
+be checked, so vectors of another model with the same size give wrong results
+without an error. With `dual_encoding`, vectors can only be given for chunks
+without a description of their own.
+
 Raises `DuplicateDocument` for a name already in the collection and
-`ValueError` when the two lists differ in length.
+`ValueError` when the two lists differ in length, or `vectors` do not fit.
+
+#### optimize
+
+```python
+optimize(*, force=False) -> bool
+```
+
+Merge what was added or deleted since the index was built into one graph, and
+compact the keyword index. Files added to an existing index go to a second,
+smaller graph, which is built again at every `finalize` and searched beside the
+main one. `optimize` builds the whole graph again, so call it after large
+additions and not after every file. Without `force` it does so only when a tenth
+or more of the index has changed. Returns whether it did.
 
 #### add_document
 
@@ -1220,6 +1256,7 @@ Summaries:
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
+| `summarize` | bool | `True` | Describe the chunks of text, Word, PDF and audio files with the summarizer, billed. Off, `ingest` calls it for nothing, `sheet_summarize` included, and each chunk's own text is what is embedded. |
 | `summarizer_model` | str | `"gpt-6-luna"` | Model used to describe each chunk. |
 | `summarizer_max_concurrency` | int | `8` | How many descriptions are requested in parallel. |
 | `summarizer_reasoning_effort` | str | `"medium"` | Reasoning effort passed to the summarizer model. Reasoning tokens are billed as output, so lowering this lowers the cost per chunk. |
@@ -1411,6 +1448,7 @@ handle any library error.
 | `DuplicateDocument` | A file with this name already exists in the collection. |
 | `DocumentNotFound` | No file with this name exists in the collection. |
 | `DocumentNotIndexed` | The file was added without indexing, so it cannot be searched by meaning. It can still be read. |
+| `EmbeddingModelMismatch` | The collection was made with another embedding model. Only the last part of the name is compared, so a local copy of the same model opens it. Collections made by earlier versions carry no name and are not checked. |
 | `DocumentNotReadable` | The file has no readable document: it was added with `ingest_prepared` and no `document`. |
 | `QueryError` | A `grep` pattern or a `query` expression did not compile, failed, ran too long or used too much memory. Its message is meant to be shown to whoever wrote it. |
 | `UnsupportedFileType` | The detected file type has no extractor. |

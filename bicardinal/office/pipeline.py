@@ -13,6 +13,7 @@ from ..services.passages import Passage
 from ..services.passages import split_passages
 from ..services.embedder import Embedder
 from ..services.embedder import fuse_documents
+from ..services.embedder import normalized
 from ..services.summarizer import Summarizer
 from .config import Config
 from .types import ChunkRecord
@@ -74,15 +75,19 @@ def build_from_parts(
     document: Any = None,
     modality: str | None = None,
     passages: list[Passage] | None = None,
+    vectors: np.ndarray | None = None,
 ) -> IngestOutput:
     """The last stage of ingestion from parts a caller already holds: embed
     and lay out the records. ``usage`` and ``errors`` are what producing the
     parts cost and what went wrong, carried through to the result;
-    ``document`` is the file's readable document, stored with it."""
+    ``document`` is the file's readable document, stored with it.
+    ``vectors``, one a chunk, take the place of embedding them here."""
     if len(raw_texts) != len(descriptions):
         raise ValueError("one description per chunk")
     if passages is not None and [p.text for p in passages] != raw_texts:
         raise ValueError("passages must be the chunks' own, in order")
+    if vectors is not None:
+        vectors = _checked_vectors(vectors, raw_texts, descriptions, embedder.dim, config)
 
     def progress(stage: str, done: int, total: int) -> None:
         if on_progress is not None:
@@ -92,7 +97,7 @@ def build_from_parts(
     errors = list(errors or [])
     index_dim = embedder.dim * 2 if config.dual_encoding else embedder.dim
     out = _lay_out(
-        filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress, passages
+        filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress, passages, vectors
     )
     out.document, out.modality = document, modality
     return out
@@ -130,11 +135,15 @@ def build_chunks(
             raw_texts = [p.text for p in passages]
         else:
             raw_texts = chunk_segments(extracted.segments, config=config)
-        descriptions, desc_usage, desc_errors = summarizer.describe(
-            raw_texts, on_tick=lambda d, t: progress("describe", d, t)
-        )
-        usage = usage + desc_usage
-        errors = [f"chunk {i}: {type(e).__name__}: {e}" for i, e in desc_errors]
+        if config.summarize:
+            descriptions, desc_usage, desc_errors = summarizer.describe(
+                raw_texts, on_tick=lambda d, t: progress("describe", d, t)
+            )
+            usage = usage + desc_usage
+            errors = [f"chunk {i}: {type(e).__name__}: {e}" for i, e in desc_errors]
+        else:
+            descriptions = list(raw_texts)
+            progress("describe", len(raw_texts), len(raw_texts))
 
     index_dim = embedder.dim * 2 if config.dual_encoding else embedder.dim
     out = _lay_out(
@@ -142,6 +151,17 @@ def build_chunks(
     )
     out.document, out.modality = extracted.document, extracted.modality.value
     return out
+
+
+def _checked_vectors(vectors, raw_texts, descriptions, dim, config) -> np.ndarray:
+    vectors = np.asarray(vectors, dtype=np.float32)
+    if vectors.shape != (len(raw_texts), dim):
+        raise ValueError(f"vectors must have the shape {(len(raw_texts), dim)}, one a chunk; got {vectors.shape}")
+    if not np.isfinite(vectors).all() or not np.any(vectors, axis=1).all():
+        raise ValueError("a vector is all zeros or holds a value that is not a number")
+    if config.dual_encoding and descriptions != raw_texts:
+        raise ValueError("with dual_encoding, vectors can only be given for chunks without a description of their own")
+    return normalized(vectors)
 
 
 def _raw_vectors(raw_texts, descriptions, desc_vecs, embedder):
@@ -161,9 +181,12 @@ def _raw_vectors(raw_texts, descriptions, desc_vecs, embedder):
 
 
 def _lay_out(
-    filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress, passages=None
+    filename, raw_texts, descriptions, embedder, config, usage, errors, index_dim, progress, passages=None, vectors=None
 ) -> IngestOutput:
-    if raw_texts:
+    if vectors is not None and raw_texts:
+        if config.dual_encoding:
+            vectors = fuse_documents(vectors, vectors)
+    elif raw_texts:
         desc_vecs = embedder.embed_documents(descriptions)  # embed the DESCRIPTION
         if config.dual_encoding:  # also embed raw text; store both as one vector
             raw_vecs = _raw_vectors(raw_texts, descriptions, desc_vecs, embedder)

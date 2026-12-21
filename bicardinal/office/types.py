@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from dataclasses import field
 from enum import Enum
 from typing import TYPE_CHECKING
+from typing import Any
 
 if TYPE_CHECKING:  # pricing imports this module; keep the runtime edge one-way
     from .pricing import Cost

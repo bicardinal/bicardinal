@@ -212,3 +212,21 @@ def test_chunks_stored_before_are_read_the_same(make):
         first, second = col._payload.get(["x", "y"])
         assert (first.raw_text, first.description, first.start) == ("خبز", "bread", None)
         assert second.description == "خبز"
+
+
+@pytest.mark.parametrize("chunking", ["passages", "windows"])
+def test_ingest_without_summaries_calls_no_model(make, monkeypatch, chunking):
+    store = make(summarize=False, sheet_summarize=True, chunking=chunking)
+
+    def called(*a, **kw):
+        raise AssertionError("the summarizer was called")
+
+    monkeypatch.setattr(store._summarizer, "describe", called)
+    with store.create("c") as c:
+        c.init("build")
+        for name, data in (("sauces.md", SAUCES.encode()), ("prices.csv", b"Item,Price\nflour,3\nnutmeg,9\n")):
+            result = c.ingest(name, data)
+            assert result.errors == [] and result.usage.summarizer_input_tokens == 0
+        assert c.finalize() == {}
+        hits = c.search("nutmeg in a white sauce", k=5)
+        assert hits and all(h.description == h.raw_text for h in hits)

@@ -13,6 +13,7 @@ from . import reader
 from .reader import check_document
 from .extractors.router import Router
 from .office.config import Config
+from .office.exceptions import EmbeddingModelMismatch
 from .office.exceptions import DocumentNotFound
 from .office.exceptions import DocumentNotIndexed
 from .office.exceptions import DocumentNotReadable
@@ -61,6 +62,21 @@ class CollectionStatus:
     n_files: int
     n_chunks: int
     filenames: list[str]
+
+
+def _check_model(record: Path, model: str, is_new: bool) -> None:
+    """Keep the name of the embedding model with a new collection, and refuse
+    to open one under another. A collection from before names were kept has
+    none, and opens as it did."""
+    if is_new:
+        record.write_text(json.dumps({"model": model}), encoding="utf-8")
+    elif record.exists():
+        made_with = json.loads(record.read_text(encoding="utf-8"))["model"]
+        # The same model can be a folder here and "owner/name" elsewhere.
+        if Path(made_with).name != Path(model).name:
+            raise EmbeddingModelMismatch(
+                f"{record.parent.name!r} was made with {made_with!r} and cannot be searched with {model!r}"
+            )
 
 
 def _index_shards(path: Path) -> int | None:
@@ -153,6 +169,7 @@ class Collection:
         self._path = Path(path)
         self._path.mkdir(parents=True, exist_ok=True)
         is_new = not any(self._path.iterdir())
+        _check_model(self._path / "embedding.json", config.embed_model, is_new)
         self._config = config
         self._embedder = embedder
         self._summarizer = summarizer
@@ -195,6 +212,7 @@ class Collection:
             self._keywords = KeywordIndex().init(self._path / "keywords")
         self._failed: list[_FailedDoc] = []  # write failures, repaired at finalize
         self._usage = Usage()  # everything billed since this handle was opened
+        self._staging = False  # between init and finalize
 
     def _write_document(
         self, filename: str, out: IngestOutput, *, upsert: bool = False
@@ -290,6 +308,7 @@ class Collection:
         if mode != "build" and not self._has_index():
             mode = "build"
         self._index.init(mode)
+        self._staging = True
 
     def ingest(
         self,
@@ -369,7 +388,7 @@ class Collection:
         self,
         filename: str,
         raw_texts: list[str],
-        descriptions: list[str],
+        descriptions: list[str] | None = None,
         *,
         usage: Usage | None = None,
         errors: list[str] | None = None,
@@ -377,6 +396,7 @@ class Collection:
         document: Any = None,
         modality: str | None = None,
         passages: list[Passage] | None = None,
+        vectors: np.ndarray | None = None,
     ) -> AddResult:
         """Add a file from chunks and descriptions the caller already holds,
         the way ``ingest`` adds one from bytes: embed, write, and stage for
@@ -388,7 +408,12 @@ class Collection:
         it in pieces and ``join_documents`` puts them together; without one
         the file is searchable but not readable. ``passages`` are what
         ``passages()`` returned, when ``raw_texts`` are their texts; they give
-        each chunk its place and headings."""
+        each chunk its place and headings.
+
+        Without ``descriptions``, each chunk is its own. ``vectors``, one row
+        a chunk, are used as they are and nothing is embedded or billed. They
+        must come from the model this collection embeds its queries with:
+        only their size can be checked."""
         if self._taken(filename):
             raise DuplicateDocument(filename)
         _check_name(filename)
@@ -397,7 +422,7 @@ class Collection:
         out = build_from_parts(
             filename,
             raw_texts,
-            descriptions,
+            raw_texts if descriptions is None else descriptions,
             embedder=self._embedder,
             config=self._config,
             usage=usage,
@@ -406,9 +431,25 @@ class Collection:
             document=document,
             modality=modality,
             passages=passages,
+            vectors=vectors,
         )
         out.encoded = encoded
         return self._stage(filename, out, on_progress)
+
+    def optimize(self, *, force: bool = False) -> bool:
+        """Merge everything added or deleted since the index was last built
+        into one graph, and compact the keyword index. Files added to an
+        existing index go to a second, smaller graph that is built again at
+        every ``finalize`` and searched beside the main one, so it is worth
+        doing after large additions. It builds the whole graph again: without
+        ``force``, only when a tenth or more has changed. Returns whether it
+        did."""
+        if self._staging:
+            raise RuntimeError("optimize: call finalize() for what is staged first")
+        merged = self._has_index() and self._index.optimize(force=force)
+        if self._keywords is not None and (merged or force):
+            self._keywords.optimize()
+        return merged
 
     def add_document(
         self,
@@ -475,6 +516,7 @@ class Collection:
                     still.append(fd)
             self._index.finalize()  # build the repair delta
             retry = still
+        self._staging = False
         return {
             fd.filename: fd.error for fd in retry
         }  # terminal failures; {} = all repaired
@@ -895,6 +937,7 @@ class Collection:
         if self._keywords is not None:
             self._keywords.destroy()
         self._catalog.destroy()
+        (self._path / "embedding.json").unlink(missing_ok=True)
 
     def __enter__(self) -> "Collection":
         return self

@@ -43,7 +43,9 @@ class Config:
     embed_doc_prompt: str | None = None
     embed_query_prompt: str | None = None
 
-    # summarizer
+    # summarizer. With summarize off, ingest() calls it for nothing and each
+    # chunk's own text is its description; describe() still works when called.
+    summarize: bool = True
     summarizer_model: str = DEFAULT_SUMMARIZER_MODEL
     summarizer_max_concurrency: int = 8
     summarizer_reasoning_effort: str = "medium"

@@ -29,6 +29,7 @@ from .office.exceptions import DocumentNotReadable
 from .office.exceptions import DuplicateDocument
 from .office.exceptions import EmptyFile
 from .office.exceptions import ExtractionError
+from .office.exceptions import EmbeddingModelMismatch
 from .office.exceptions import KeywordsNotEnabled
 from .office.exceptions import QueryError
 from .office.exceptions import UnsupportedFileType
@@ -219,6 +220,7 @@ __all__ = [
     "DocumentNotReadable",
     "QueryError",
     "KeywordsNotEnabled",
+    "EmbeddingModelMismatch",
     "Passage",
     "Collection",
     "Config",

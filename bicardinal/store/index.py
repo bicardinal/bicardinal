@@ -61,6 +61,15 @@ class Index:
     def finalize(self) -> None:
         self._engine.finalize()
 
+    def optimize(self, *, force: bool = False) -> bool:
+        """Merge what was added or deleted since the graph was built, by
+        building it again: when there is enough of it, or always with
+        ``force``. Whether it did."""
+        if not (force or self._engine.needs_rebuild()):
+            return False
+        self._engine.rebuild_compact(M=0)  # 0: as the index was opened
+        return True
+
     def search_with_distance(
         self,
         vector: np.ndarray,

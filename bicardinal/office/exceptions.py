@@ -60,6 +60,11 @@ class DocumentNotReadable(BicardinalError):
     ``ingest_prepared`` and no ``document``."""
 
 
+class EmbeddingModelMismatch(BicardinalError):
+    """The collection was made with another embedding model than the one it
+    is opened with, so its vectors and the queries' would not compare."""
+
+
 class KeywordsNotEnabled(BicardinalError):
     """The collection was created without a keyword index: ``keywords`` was
     off in the config."""
