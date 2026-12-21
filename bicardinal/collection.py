@@ -570,28 +570,33 @@ class Collection:
         )
         return self._project([(chunk_id, -score) for chunk_id, score in hits])
 
-    def _scoped_hits(
+    def search_among(
         self,
-        qvec: np.ndarray,
-        filename: str,
-        k: int,
+        query: str | np.ndarray,
+        chunk_ids: list[str],
+        k: int | None = None,
         *,
-        n_jobs: int,
-        efs: int,
-        exact: bool,
+        fusion_weight: float | None = None,
     ) -> list[SearchHit]:
-        hits = self._index.search_with_distance(
-            qvec,
-            k,
-            category=filename,
-            threshold=self._config.file_scope_threshold,
-            n_jobs=n_jobs,
-            efs=efs,
+        """The ``k`` of the given chunks nearest to ``query``, best first.
+
+        Each of them is compared with the query, so none is missed, whatever
+        ``Config.efs`` is. Ids that are unknown, deleted or not finalized yet
+        are passed over, and one given twice counts once."""
+        if isinstance(chunk_ids, str):
+            raise TypeError("chunk_ids must be a list of chunk ids, not one string")
+        chunk_ids = list(chunk_ids)
+        if not chunk_ids or not self._has_index():
+            return []  # before the query is embedded: that is billed
+        k = k if k is not None else self._config.default_k
+        return self._project(self._index.search_among(self._embed_query(query, fusion_weight), chunk_ids, k))
+
+    def _file_hits(self, qvec: np.ndarray, filename: str, k: int) -> list[SearchHit]:
+        return self._project(
+            self._index.search_among(
+                qvec, self._catalog.get_ids(filename), k, threshold=self._config.file_scope_threshold
+            )
         )
-        results = self._project(hits)
-        if exact:  # drop category hash-collisions
-            results = [h for h in results if h.filename == filename]
-        return results
 
     def search_in_file(
         self,
@@ -604,6 +609,9 @@ class Collection:
         exact: bool = True,
         fusion_weight: float | None = None,
     ) -> list[SearchHit]:
+        """The ``k`` chunks of one file nearest to ``query``. Every chunk of
+        it is compared, so none is missed; ``n_jobs``, ``efs`` and ``exact``
+        are accepted from earlier versions and change nothing."""
         if not self._catalog.has_file(filename):
             raise DocumentNotFound(filename)
         if not self._indexed(filename):
@@ -611,10 +619,7 @@ class Collection:
         if not self._has_index():
             return []
         k = k if k is not None else self._config.default_k
-        n_jobs = n_jobs if n_jobs is not None else self._config.n_jobs
-        efs = efs if efs is not None else self._config.efs
-        qvec = self._embed_query(query, fusion_weight)
-        return self._scoped_hits(qvec, filename, k, n_jobs=n_jobs, efs=efs, exact=exact)
+        return self._file_hits(self._embed_query(query, fusion_weight), filename, k)
 
     def _check_searchable(self, filenames: list[str]) -> None:
         missing = [f for f in filenames if not self._catalog.has_file(f)]
@@ -639,16 +644,15 @@ class Collection:
 
         Returns ``{filename: hits}`` in the order given. Every name is checked
         before any search runs, so an unknown file fails the whole call.
+        Each file is searched as ``search_in_file`` does it.
         """
         self._check_searchable(filenames)
         if not self._has_index():
             return {f: [] for f in dict.fromkeys(filenames)}
         k = k if k is not None else self._config.default_k
-        n_jobs = n_jobs if n_jobs is not None else self._config.n_jobs
-        efs = efs if efs is not None else self._config.efs
         qvec = self._embed_query(query, fusion_weight)
         return {
-            f: self._scoped_hits(qvec, f, k, n_jobs=n_jobs, efs=efs, exact=exact)
+            f: self._file_hits(qvec, f, k)
             for f in dict.fromkeys(filenames)  # de-duplicate, keep order
         }
 

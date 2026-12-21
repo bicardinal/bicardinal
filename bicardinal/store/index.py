@@ -15,12 +15,14 @@ def _build_lexical_config() -> brinicle.LexicalConfig:
     cfg.search_attr_weight = 0.0
     cfg.build_subcategory_weight = 0.0
     cfg.search_subcategory_weight = 0.0
-    cfg.build_category_weight = 1.0
-    cfg.search_category_weight = 1.0
+    # The filename has no part in the distance. When it had, any chunk of the
+    # same file was nearer than all others, the graph linked inside files, and
+    # a search of the whole collection missed much of what is nearest.
+    # Collections made that way keep it: these are saved with the index.
+    cfg.build_category_weight = 0.0
+    cfg.search_category_weight = 0.0
     cfg.build_vector_weight = 1.0
     cfg.search_vector_weight = 1.0
-    cfg.build_category_penalty = 1.0
-    cfg.search_category_penalty = 1e8
     cfg.vector_normalized = True
     return cfg
 
@@ -80,7 +82,6 @@ class Index:
         vector: np.ndarray,
         k: int = 10,
         *,
-        category: str | None = None,
         threshold: float = math.inf,
         efs: int | None = None,
         n_jobs: int = 1,
@@ -90,9 +91,16 @@ class Index:
             k=k,
             efs=efs,
             threshold=threshold,
-            category=category,
             vector=_unit(vector),
             n_jobs=n_jobs,
+        )
+
+    def search_among(
+        self, vector: np.ndarray, chunk_ids: list[str], k: int = 10, *, threshold: float = math.inf
+    ) -> list[tuple[str, float]]:
+        """The ``k`` nearest of ``chunk_ids``, each compared with ``vector``."""
+        return self._engine.search_among(
+            "", chunk_ids, k=k, threshold=threshold, vector=_unit(vector)
         )
 
     def delete(self, chunk_ids: list[str]) -> None:

@@ -243,6 +243,18 @@ col.search_in_file(vec, "contract.pdf", k=5)
 col.most_similar_files(vec, k=3)
 ```
 
+### Search among chunks you choose
+
+`search_among` takes a list of chunk IDs and ranks those chunks by meaning. Use
+it for one section of a file, for your own filters, or to rank what a keyword
+search found.
+
+```python
+found = col.search_keywords("late payment", k=300)
+for hit in col.search_among("what happens if we pay late?", [h.chunk_id for h in found], k=5):
+    print(hit.filename, hit.raw_text[:120])
+```
+
 ### Read a document's chunks directly
 
 Use this when you want a file's content in order, rather than the passages that
@@ -935,22 +947,43 @@ Search across every file in the collection.
 Returns a list of [`SearchHit`](#searchhit), closest first. Returns an empty list
 if nothing has been finalized yet.
 
+#### search_among
+
+```python
+search_among(query, chunk_ids, k=None, *, fusion_weight=None) -> list[SearchHit]
+```
+
+Search only among the given chunks. Each of them is compared with the query, so
+the result is complete, whatever `Config.efs` is.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `query` | str or ndarray | required | The text to search for, or a vector from [`embed_query`](#embed_query). |
+| `chunk_ids` | list[str] | required | The chunks to search, from `SearchHit.chunk_id` or [`read_chunks`](#read_chunks). |
+| `k` | int or None | `None` | Maximum number of results. Falls back to `Config.default_k`. |
+| `fusion_weight` | float or None | `None` | Only used on dual-encoded collections. Ignored when `query` is a vector. |
+
+Returns a list of [`SearchHit`](#searchhit), best first. IDs that are unknown,
+deleted or not finalized yet are passed over, and an ID given twice counts
+once. With no IDs the result is empty and nothing is embedded. The time grows
+with the number of chunks: a few milliseconds for ten thousand. For most of a
+large collection, `search` is faster.
+
 #### search_in_file
 
 ```python
 search_in_file(query, filename, k=None, *, n_jobs=None, efs=None, exact=True, fusion_weight=None) -> list[SearchHit]
 ```
 
-Search only within one file.
+Search only within one file. Every chunk of it is compared with the query, as in
+[`search_among`](#search_among), so nothing in the file is missed.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `query` | str or ndarray | required | The text to search for, or a vector from [`embed_query`](#embed_query). |
 | `filename` | str | required | The file to search inside. |
 | `k` | int or None | `None` | Maximum number of results. Falls back to `Config.default_k`. |
-| `n_jobs` | int or None | `None` | Parallel workers. Falls back to `Config.n_jobs`. |
-| `efs` | int or None | `None` | Search breadth. Falls back to `Config.efs`. |
-| `exact` | bool | `True` | Keep only results that belong to `filename`. Leave this on unless you have a reason to change it. |
+| `n_jobs`, `efs`, `exact` | | | Accepted from earlier versions. They change nothing. |
 | `fusion_weight` | float or None | `None` | Only used on dual-encoded collections. Weight on the description half for this query. Falls back to `Config.fusion_weight`. |
 
 Returns a list of [`SearchHit`](#searchhit). Raises `DocumentNotFound` if the
@@ -971,9 +1004,7 @@ top-`k`, as if `search_in_file` had been called for it.
 | `query` | str or ndarray | required | The text to search for, or a vector from [`embed_query`](#embed_query). |
 | `filenames` | list[str] | required | The files to search inside. Duplicates are searched once. |
 | `k` | int or None | `None` | Maximum number of results per file. Falls back to `Config.default_k`. |
-| `n_jobs` | int or None | `None` | Parallel workers. Falls back to `Config.n_jobs`. |
-| `efs` | int or None | `None` | Search breadth. Falls back to `Config.efs`. |
-| `exact` | bool | `True` | Keep only results that belong to each file. |
+| `n_jobs`, `efs`, `exact` | | | Accepted from earlier versions. They change nothing. |
 | `fusion_weight` | float or None | `None` | Only used on dual-encoded collections. Ignored when `query` is a vector. |
 
 Returns a dict mapping each filename to its list of [`SearchHit`](#searchhit),
@@ -1267,7 +1298,7 @@ Index:
 | --- | --- | --- | --- |
 | `M` | int | `16` | Index graph connectivity. Higher uses more memory and can improve recall. |
 | `ef_construction` | int | `200` | Index build breadth. Higher builds a better index more slowly. |
-| `efs` | int | `64` | Default search breadth. Can be overridden per query. |
+| `efs` | int | `256` | Default search breadth. Can be overridden per query. |
 | `build_n_threads` | int | `1` | Threads used while building the index. |
 
 Storage and search:
@@ -1294,7 +1325,7 @@ Returned by `ingest`.
 
 #### SearchHit
 
-Returned by `search`, `search_in_file`, `search_in_files` and `search_keywords`, and held inside `FileHit`.
+Returned by `search`, `search_among`, `search_in_file`, `search_in_files` and `search_keywords`, and held inside `FileHit`.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -1479,7 +1510,7 @@ store = Bicardinal("./data", config=config)
 
 `shard_count` is fixed when the collection is created, so choose it before you
 start adding files. `n_jobs` can be changed at any time, including per call to
-`search`, `search_in_file`, `search_in_files`, and `most_similar_files`.
+`search`, `search_among`, `search_in_file`, `search_in_files`, and `most_similar_files`.
 
 
 ## Dual encoding

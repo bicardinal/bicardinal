@@ -106,7 +106,7 @@ def test_index_takes_vectors_of_any_length(tmp_path):
             q = vectors[5] / np.linalg.norm(vectors[5]) * length
             found.append(dict(index.search_with_distance(q, k=10, efs=300)))
             assert found[-1]["c5"] == pytest.approx(0, abs=1e-5)
-            found.append(dict(index.search_with_distance(q, k=10, efs=300, category="file 1", threshold=2.0)))
+            found.append(dict(index.search_among(q, [f"c{i}" for i in range(1, 300, 3)], k=10)))
             assert {int(c[1:]) % 3 for c in found[-1]} == {1}
         index.close()
     for whole, scoped in zip(found[2::2], found[3::2]):

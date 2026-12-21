@@ -59,7 +59,7 @@ class Config:
     # index (HNSW)
     M: int = 16
     ef_construction: int = 200
-    efs: int = 64
+    efs: int = 256
     build_n_threads: int = 1
 
     # stores
