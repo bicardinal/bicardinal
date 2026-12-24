@@ -292,6 +292,17 @@ for f in col.most_similar_files("budget forecast", k=3):
     print("   best passage:", f.best_chunk.raw_text[:100])
 ```
 
+`most_similar_files` ranks files by their single best passage, so a long general
+work with one good page can come first. `search_files` ranks them by one vector
+per file instead: `by="profile"`, the mean of all its chunks, finds the files
+written on a topic; `by="opening"`, its first chunk, finds a file by its title,
+author or introduction, even when the query is in another language.
+
+```python
+col.search_files("budget forecast", k=5)                          # what files are about
+col.search_files("the annual report of 2024", k=5, by="opening")  # which file this is
+```
+
 ### Reopen a collection later
 
 The collection is on disk. A new process can open it without re-adding files.
@@ -907,7 +918,8 @@ compact the keyword index. Files added to an existing index go to a second,
 smaller graph, which is built again at every `finalize` and searched beside the
 main one. `optimize` builds the whole graph again, so call it after large
 additions and not after every file. Without `force` it does so only when a tenth
-or more of the index has changed. Returns whether it did.
+or more of the index has changed. Returns whether it did. It also makes the
+file vectors of [`search_files`](#search_files) for any file that has none.
 
 #### add_document
 
@@ -1056,6 +1068,29 @@ Embed a query once so the vector can be passed to any search method instead of
 the string. On a dual-encoded collection the returned vector is already fused
 with `fusion_weight`, so it matches the index dimension. Query embedding is
 billed here, not at search time, when the embedder is hosted.
+
+#### search_files
+
+```python
+search_files(query, k=None, *, by="profile", fusion_weight=None) -> list[FileHit]
+```
+
+Files ranked by one vector each, made from the stored vectors of their chunks
+when they were written; nothing is embedded but the query. Every file is
+compared, so none is missed.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `query` | str or ndarray | required | The text to search for, or a vector from [`embed_query`](#embed_query). |
+| `k` | int or None | `None` | Maximum number of files. Falls back to `Config.default_k`. |
+| `by` | str | `"profile"` | `"profile"`: the mean of all of a file's chunks, what it is about as a whole. `"opening"`: its first chunk, where a title, an author or an introduction usually is. |
+| `fusion_weight` | float or None | `None` | Only used on dual-encoded collections. Ignored when `query` is a vector. |
+
+Returns a list of [`FileHit`](#filehit): the file's distance by that vector, and
+its chunk nearest to the query as `best_chunk`. A file without indexed chunks has
+no vector and is not found. The vectors are made at `finalize` for the files
+written since, and kept beside the index (two per file). A collection made
+before there were file vectors gets them at its next `finalize` or `optimize`.
 
 #### most_similar_files
 
@@ -1357,12 +1392,12 @@ Returned by `search`, `search_among`, `search_in_files` and `search_keywords`, a
 
 #### FileHit
 
-Returned by `most_similar_files`.
+Returned by `most_similar_files` and `search_files`.
 
 | Field | Type | Description |
 | --- | --- | --- |
 | `filename` | str | The file. |
-| `score` | float | Distance of the file's best chunk. Smaller is closer. |
+| `score` | float | Distance of the file's best chunk (`most_similar_files`), or of its file vector (`search_files`). Smaller is closer. |
 | `best_chunk` | SearchHit | The best matching chunk in the file. |
 
 #### Chunk

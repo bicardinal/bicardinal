@@ -191,6 +191,18 @@ class Collection:
             n_shards=_index_shards(self._path / "index") or config.shard_count,
             build_n_threads=config.build_n_threads,
         )
+        # One vector per file, made from its chunks' stored vectors: its mean
+        # ("profile") and its first chunk ("opening"), for search_files.
+        self._files = Index(
+            self._path / "files",
+            vector_dim,
+            M=config.M,
+            ef_construction=config.ef_construction,
+            ef_search=config.efs,
+            n_shards=1,
+            build_n_threads=config.build_n_threads,
+        )
+        self._written: set[str] = set()  # files written since the last finalize
 
         self._payload = PayloadStore(
             self._path / "payload",
@@ -235,6 +247,7 @@ class Collection:
                 filename, StoredDocument(out.modality, True, out.document), encoded=out.encoded
             )
         self._catalog.add_ids(filename, out.chunk_ids)  # last: the file now exists
+        self._written.add(filename)
 
     def _project(self, hits: list[tuple[str, float]]) -> list[SearchHit]:
         if not hits:
@@ -450,7 +463,47 @@ class Collection:
         merged = self._has_index() and self._index.optimize(force=force)
         if self._keywords is not None and (merged or force):
             self._keywords.optimize()
+        self._update_file_vectors()
+        if self._files.has_index:
+            self._files.optimize(force=force)
         return merged
+
+    _FILE_VECTORS = ("profile", "opening")
+    _VECTORS_AT_ONCE = 4096  # chunk vectors read at a time, so a long file costs little memory
+
+    def _update_file_vectors(self) -> None:
+        """Make the vectors of the files written since the last time, and of
+        any file that has chunks but no vector yet (a collection made before
+        there were file vectors gets them all here). Embeds nothing."""
+        files = self._catalog.get_files()
+        todo = set(self._written)
+        if self._files.has_index:
+            have, _ = self._files.get_vectors([f"opening:{f}" for f in files])
+            done = {key.split(":", 1)[1] for key in have}
+        else:
+            done = set()
+        todo |= {f for f in files if f not in done}
+        made = 0
+        for f in [f for f in files if f in todo]:
+            ids = self._catalog.get_ids(f)
+            total, opening = None, None
+            for at in range(0, len(ids), self._VECTORS_AT_ONCE):
+                _, vectors = self._index.get_vectors(ids[at : at + self._VECTORS_AT_ONCE])
+                if not len(vectors):
+                    continue
+                if opening is None:
+                    opening = vectors[0]
+                total = vectors.sum(axis=0) if total is None else total + vectors.sum(axis=0)
+            if total is None:
+                continue  # no indexed chunks: nothing to find it by
+            if not made:
+                self._files.init("upsert" if self._files.has_index else "build")
+            self._files.ingest(f"profile:{f}", total, f)
+            self._files.ingest(f"opening:{f}", opening, f)
+            made += 1
+        if made:
+            self._files.finalize()
+        self._written.clear()
 
     def add_document(
         self,
@@ -518,6 +571,7 @@ class Collection:
             self._index.finalize()  # build the repair delta
             retry = still
         self._staging = False
+        self._update_file_vectors()
         return {
             fd.filename: fd.error for fd in retry
         }  # terminal failures; {} = all repaired
@@ -666,6 +720,36 @@ class Collection:
             for h in ranked[:k]
         ]
 
+    def search_files(
+        self,
+        query: str | np.ndarray,
+        k: int | None = None,
+        *,
+        by: str = "profile",
+        fusion_weight: float | None = None,
+    ) -> list[FileHit]:
+        """Files ranked by one vector each, made from the stored vectors of
+        their chunks when they were written. ``by="profile"``: the mean of all
+        of a file's chunks, what the file is about as a whole. ``by="opening"``:
+        its first chunk, where a title, an author or an introduction usually
+        is. Every file is compared, so none is missed. Each hit's
+        ``best_chunk`` is the file's chunk nearest to ``query``. A file without
+        indexed chunks has no vector and is not found."""
+        if by not in self._FILE_VECTORS:
+            raise ValueError(f"by must be one of {', '.join(self._FILE_VECTORS)}")
+        files = self._catalog.get_files()
+        if not files or not self._files.has_index:
+            return []  # before the query is embedded: that is billed
+        k = k if k is not None else self._config.default_k
+        qvec = self._embed_query(query, fusion_weight)
+        out = []
+        for key, distance in self._files.search_among(qvec, [f"{by}:{f}" for f in files], k):
+            filename = key.split(":", 1)[1]
+            best = self._project(self._index.search_among(qvec, self._catalog.get_ids(filename), 1))
+            if best:
+                out.append(FileHit(filename=filename, score=distance, best_chunk=best[0]))
+        return out
+
     def status(self) -> CollectionStatus:
         files = self._catalog.get_files()
         n_chunks = sum(len(self._catalog.get_ids(f)) for f in files)
@@ -676,6 +760,8 @@ class Collection:
             raise DocumentNotFound(filename)
         ids = self._catalog.get_ids(filename)
         self._index.delete(ids)
+        if self._files.has_index:
+            self._files.delete([f"{kind}:{filename}" for kind in self._FILE_VECTORS])
         self._payload.delete(ids)
         if self._keywords is not None:
             self._keywords.delete(filename)
@@ -997,6 +1083,7 @@ class Collection:
 
     def close(self) -> None:
         self._index.close()
+        self._files.close()
         self._payload.close()
         self._documents.close()
         self._entries.close()
@@ -1006,6 +1093,7 @@ class Collection:
 
     def destroy(self) -> None:
         self._index.destroy()
+        self._files.destroy()
         self._payload.destroy()
         self._documents.destroy()
         self._entries.destroy()

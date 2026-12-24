@@ -103,6 +103,14 @@ class Index:
             "", chunk_ids, k=k, threshold=threshold, vector=_unit(vector)
         )
 
+    def get_vectors(self, chunk_ids: list[str]) -> tuple[list[str], np.ndarray]:
+        """The stored vectors (length 1) of the ids found, in the order given."""
+        return self._engine.get_vectors(chunk_ids)
+
+    @property
+    def has_index(self) -> bool:
+        return self._engine.has_index
+
     def delete(self, chunk_ids: list[str]) -> None:
         self._engine.delete_items(chunk_ids)
 
