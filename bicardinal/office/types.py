@@ -61,6 +61,21 @@ class Chunk:
     table_header: str | None = None
 
 @dataclass
+class Span:
+    """Consecutive chunks of one file: hits with the chunks around them."""
+    filename: str
+    start: int  # chunk_index of the first chunk
+    end: int  # chunk_index of the last chunk, included
+    chunks: list[Chunk]
+    hit_ids: list[str]  # the given hits inside, in the order they were given
+    score: float | None  # best (smallest) score of those hits; None when ids were given
+
+    @property
+    def text(self) -> str:
+        return "\n".join(c.raw_text for c in self.chunks)
+
+
+@dataclass
 class FileHit:
     filename: str
     score: float # distance of the file's best (min-distance) chunk

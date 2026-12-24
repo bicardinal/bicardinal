@@ -46,6 +46,7 @@ from .office.types import FileHit
 from .office.types import Modality
 from .office.types import SearchHit
 from .office.types import Chunk
+from .office.types import Span
 from .office.types import Usage
 from .reader import ReadResult
 from .services.embedder import make_embedder
@@ -229,6 +230,7 @@ __all__ = [
     "SearchHit",
     "FileHit",
     "Chunk",
+    "Span",
     "Usage",
     "Cost",
     "CostLine",

@@ -33,6 +33,7 @@ from .office.types import DocumentInfo
 from .office.types import FileHit
 from .office.types import SearchHit
 from .office.types import Chunk
+from .office.types import Span
 from .office.types import ChunkRecord
 from .office.types import Usage
 from .services.embedder import Embedder
@@ -734,6 +735,100 @@ class Collection:
         chunks.sort(key=lambda c: c.chunk_index)
         stop = None if limit is None else start + limit
         return chunks[start:stop]
+
+    def around(
+        self,
+        hits: list[SearchHit | str],
+        before: int = 1,
+        after: int = 1,
+        *,
+        first: int | None = None,
+        join: bool = True,
+    ) -> list[Span]:
+        """Each hit with the ``before`` chunks just before it and the
+        ``after`` chunks just after it in its file. Hits are search results or
+        chunk ids; only the chunks returned are read, never a whole file.
+
+        ``first`` gives neighbours only to the first so many hits; the others
+        come alone. With ``join``, spans of one file that overlap or touch
+        become one, so no chunk is returned twice. Spans come in the order of
+        their first hit as given. A hit given twice counts once, and an id
+        that is unknown or deleted is passed over."""
+        if isinstance(hits, str):
+            raise TypeError("hits must be a list of hits or chunk ids, not one string")
+        for name, value in (("before", before), ("after", after)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a whole number from 0")
+        if first is not None and (isinstance(first, bool) or not isinstance(first, int) or first < 0):
+            raise ValueError("first must be a whole number from 0, or None for every hit")
+
+        given: dict[str, tuple[str | None, int | None, float | None]] = {}
+        for hit in hits:
+            if isinstance(hit, str):
+                given.setdefault(hit, (None, None, None))
+            else:
+                given.setdefault(hit.chunk_id, (hit.filename, hit.chunk_index, hit.score))
+        unplaced = [cid for cid, (filename, _, _) in given.items() if filename is None]
+        for cid, rec in zip(unplaced, self._payload.get(unplaced)):
+            given[cid] = (rec.filename, rec.chunk_index, None) if rec is not None else (None, None, None)
+
+        ids_of: dict[str, list[str]] = {}
+        windows: list[tuple[str, int, int, str, float | None]] = []  # file, first and last position, hit, score
+        for n, (cid, (filename, index, score)) in enumerate(given.items()):
+            if filename is None:
+                continue
+            if filename not in ids_of:
+                ids_of[filename] = self._catalog.get_ids(filename) if self._catalog.has_file(filename) else []
+            ids = ids_of[filename]
+            if index is None or not 0 <= index < len(ids) or ids[index] != cid:
+                if cid not in ids:
+                    continue
+                index = ids.index(cid)
+            wide = first is None or n < first
+            lo, hi = (max(0, index - before), min(len(ids) - 1, index + after)) if wide else (index, index)
+            windows.append((filename, lo, hi, cid, score))
+
+        groups: list[list] = []  # [file, lo, hi, hit ids, scores]
+        for filename, lo, hi, cid, score in windows:
+            into = None
+            if join:
+                into = next((g for g in groups if g[0] == filename and lo <= g[2] + 1 and g[1] <= hi + 1), None)
+            if into is None:
+                groups.append([filename, lo, hi, [cid], [score]])
+                continue
+            into[1], into[2] = min(into[1], lo), max(into[2], hi)
+            into[3].append(cid)
+            into[4].append(score)
+            if join:  # a widened span may now reach another one of the same file
+                for other in [g for g in groups if g is not into and g[0] == filename]:
+                    if other[1] <= into[2] + 1 and into[1] <= other[2] + 1:
+                        into[1], into[2] = min(into[1], other[1]), max(into[2], other[2])
+                        into[3] += other[3]
+                        into[4] += other[4]
+                        groups.remove(other)
+
+        wanted = list(dict.fromkeys(i for g in groups for i in ids_of[g[0]][g[1] : g[2] + 1]))
+        records = dict(zip(wanted, self._payload.get(wanted)))
+        order = {cid: n for n, cid in enumerate(given)}
+        spans = []
+        for filename, lo, hi, hit_ids, scores in groups:
+            chunks = [
+                Chunk(
+                    chunk_id=i,
+                    filename=rec.filename,
+                    chunk_index=rec.chunk_index,
+                    raw_text=rec.raw_text,
+                    description=rec.description,
+                    **_place(rec),
+                )
+                for i in ids_of[filename][lo : hi + 1]
+                if (rec := records.get(i)) is not None
+            ]
+            known = [s for s in scores if s is not None]
+            hit_ids = sorted(hit_ids, key=order.get)
+            start, end = (chunks[0].chunk_index, chunks[-1].chunk_index) if chunks else (lo, hi)
+            spans.append(Span(filename, start, end, chunks, hit_ids, min(known) if known else None))
+        return sorted(spans, key=lambda s: order[s.hit_ids[0]])
 
     # --- catalog ------------------------------------------------------------
 

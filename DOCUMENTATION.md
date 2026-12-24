@@ -270,6 +270,19 @@ first_page = col.read_chunks("report.pdf", start=0, limit=20)
 next_page = col.read_chunks("report.pdf", start=20, limit=20)
 ```
 
+### Read the chunks around a hit
+
+A hit is often one part of a longer passage. `around` returns each hit with the
+chunks just before and after it in its file, and joins the spans of one file
+that meet, so nothing is read twice.
+
+```python
+hits = col.search("what happens if we pay late?", k=20)
+for span in col.around(hits, before=1, after=1, first=3):  # neighbours for the first three only
+    print(span.filename, span.start, span.end, span.score)
+    print(span.text)
+```
+
 ### Rank whole files by relevance
 
 Use this to find which documents are most about a topic, rather than which
@@ -1109,6 +1122,29 @@ list rather than raising.
 empty list, and a `limit` larger than the number of remaining chunks returns
 whatever is left.
 
+#### around
+
+```python
+around(hits, before=1, after=1, *, first=None, join=True) -> list[Span]
+```
+
+Each hit with the chunks just before and after it in its file. Only the chunks
+returned are read, never the whole file, so it costs about as much as the
+search itself.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `hits` | list of `SearchHit` or chunk IDs | required | What to widen, best first. One string is refused. |
+| `before` | int | `1` | Chunks to add before each hit. |
+| `after` | int | `1` | Chunks to add after each hit. |
+| `first` | int or None | `None` | Only the first so many hits get neighbours; the others come alone. `None` widens every hit. |
+| `join` | bool | `True` | Spans of one file that overlap or touch become one span. |
+
+Returns a list of [`Span`](#span), in the order of each span's first hit as
+given. A span never crosses the start or end of its file. A hit given twice
+counts once; IDs that are unknown or deleted are passed over. A hit that falls
+inside another hit's span joins that span and is listed in its `hit_ids`.
+
 #### info
 
 ```python
@@ -1361,6 +1397,21 @@ chunks is not a query and has no distance.
 | `chunk_index` | int | Position of the chunk within the file, starting at 0. |
 | `raw_text` | str | Original chunk text. |
 | `description` | str | Generated description that was embedded. |
+
+
+#### Span
+
+Returned by `around`. Consecutive chunks of one file.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `filename` | str | File the chunks came from. |
+| `start` | int | `chunk_index` of the first chunk. |
+| `end` | int | `chunk_index` of the last chunk, included. |
+| `chunks` | list of [`Chunk`](#chunk) | The chunks, in order. |
+| `hit_ids` | list of str | The given hits inside the span, in the order they were given. |
+| `score` | float or None | Best (smallest) score of those hits; `None` when chunk IDs were given. |
+| `text` | str | The chunks' texts joined by newlines (a property). |
 
 
 #### DocumentInfo
