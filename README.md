@@ -64,7 +64,7 @@ for f in col.most_similar_files("budget forecast", k=3):
     print(f.score, f.filename)
 
 # Search within a single document
-col.search_in_file("conclusion", "report.pdf", k=5)
+col.search_in_files("conclusion", "report.pdf", k=5)
 
 # Reopen later, it's all on disk
 col = store.open("docs")

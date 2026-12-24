@@ -141,7 +141,7 @@ def test_large_corpus_ingest_search_and_delete(store):
     assert files[0].best_chunk.filename == files[0].filename
 
     target = files[0].filename
-    scoped = col.search_in_file("baking and seasoning", target, k=5)
+    scoped = col.search_in_files("baking and seasoning", target, k=5)
     assert scoped and all(h.filename == target for h in scoped)
 
     col.delete(target)
@@ -199,7 +199,7 @@ def test_operations_on_missing_file_raise(store):
     col.ingest("real.txt", b"a real document about lighthouses and the sea")
     col.finalize()
     with pytest.raises(bicardinal.DocumentNotFound):
-        col.search_in_file("query", "ghost.txt")
+        col.search_in_files("query", "ghost.txt")
     with pytest.raises(bicardinal.DocumentNotFound):
         col.delete("ghost.txt")
 
@@ -385,7 +385,7 @@ def test_read_chunks_matches_search_hit_content(store):
 
     chunks = col.read_chunks("reef.txt")
     assert chunks
-    hits = col.search_in_file("coral reefs", "reef.txt", k=len(chunks))
+    hits = col.search_in_files("coral reefs", ["reef.txt"], k=len(chunks))
     assert hits
     by_id = {c.chunk_id: c for c in chunks}
     for h in hits:
@@ -512,25 +512,24 @@ def test_search_in_files_embeds_the_query_once(store):
         return real(text)
 
     col._embedder.embed_query = counting
-    out = col.search_in_files("a pet animal that meows", ["cats.txt", "finance.txt"], k=2)
+    out = col.search_in_files("a pet animal that meows", ["cats.txt", "finance.txt"], k=50)
     assert calls == ["a pet animal that meows"]
-    assert list(out) == ["cats.txt", "finance.txt"]
-    assert out["cats.txt"] and all(h.filename == "cats.txt" for h in out["cats.txt"])
-    assert out["finance.txt"] and all(
-        h.filename == "finance.txt" for h in out["finance.txt"]
-    )
+    assert {h.filename for h in out} == {"cats.txt", "finance.txt"}
+    assert out[0].filename == "cats.txt"
+    assert [h.score for h in out] == sorted(h.score for h in out)
     col.close()
 
 
-def test_search_in_files_matches_per_file_search(store):
+def test_search_in_files_is_the_best_of_its_files(store):
     col = _seeded(store)
     q = "quarterly earnings"
-    scoped = col.search_in_files(q, ["finance.txt", "space.txt"], k=3)
-    for f in ("finance.txt", "space.txt"):
-        single = col.search_in_file(q, f, k=3)
-        assert [(h.chunk_id, round(h.score, 5)) for h in scoped[f]] == [
-            (h.chunk_id, round(h.score, 5)) for h in single
+    every = col.search_in_files(q, ["finance.txt", "space.txt"], k=1000)
+    for k in (1, 2, 3):
+        assert [h.chunk_id for h in col.search_in_files(q, ["finance.txt", "space.txt"], k=k)] == [
+            h.chunk_id for h in every[:k]
         ]
+    one = col.search_in_files(q, "finance.txt", k=1000)
+    assert [h.chunk_id for h in one] == [h.chunk_id for h in every if h.filename == "finance.txt"]
     col.close()
 
 
@@ -539,8 +538,11 @@ def test_search_in_files_rejects_unknown_names_before_searching(store):
     with pytest.raises(bicardinal.DocumentNotFound) as info:
         col.search_in_files("x", ["cats.txt", "nope.txt", "also_nope.txt"])
     assert "nope.txt" in str(info.value) and "also_nope.txt" in str(info.value)
-    assert col.search_in_files("x", []) == {}
-    assert list(col.search_in_files("x", ["cats.txt", "cats.txt"])) == ["cats.txt"]
+    assert col.search_in_files("x", []) == []
+    twice = col.search_in_files("x", ["cats.txt", "cats.txt"], k=1000)
+    assert [h.chunk_id for h in twice] == [h.chunk_id for h in col.search_in_files("x", "cats.txt", k=1000)]
+    with pytest.raises(ValueError):
+        col.search_in_files("x", "cats.txt", per_file=0)
     col.close()
 
 
@@ -554,13 +556,13 @@ def test_precomputed_query_vector_is_accepted_everywhere(store):
     by_vec = col.search(vec, k=2)
     assert [h.chunk_id for h in by_text] == [h.chunk_id for h in by_vec]
 
-    assert [h.chunk_id for h in col.search_in_file(vec, "cats.txt", k=1)] == [
-        h.chunk_id for h in col.search_in_file(q, "cats.txt", k=1)
+    assert [h.chunk_id for h in col.search_in_files(vec, "cats.txt", k=1)] == [
+        h.chunk_id for h in col.search_in_files(q, "cats.txt", k=1)
     ]
     assert [f.filename for f in col.most_similar_files(vec, k=2)] == [
         f.filename for f in col.most_similar_files(q, k=2)
     ]
-    assert list(col.search_in_files(vec, ["cats.txt"])) == ["cats.txt"]
+    assert {h.filename for h in col.search_in_files(vec, ["cats.txt"])} == {"cats.txt"}
 
     with pytest.raises(ValueError):
         col.search(vec[:-1], k=1)  # wrong dimension

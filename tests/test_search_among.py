@@ -72,11 +72,24 @@ def test_a_search_in_a_file_misses_nothing(make):
     fill(col)
     for f in (0, 5, 11):
         chunks = col.read_chunks(f"recipe{f}.md")
-        same(col.search_in_file("when to stir", f"recipe{f}.md", k=100), nearest(chunks, "when to stir", 100))
-    by_file = col.search_in_files("when to stir", ["recipe3.md", "recipe1.md"], k=7)
-    assert list(by_file) == ["recipe3.md", "recipe1.md"]
-    for name, hits in by_file.items():
-        same(hits, nearest(col.read_chunks(name), "when to stir", 7))
+        same(col.search_in_files("when to stir", f"recipe{f}.md", k=100), nearest(chunks, "when to stir", 100))
+    two = col.read_chunks("recipe3.md") + col.read_chunks("recipe1.md")
+    same(col.search_in_files("when to stir", ["recipe3.md", "recipe1.md"], k=7), nearest(two, "when to stir", 7))
+
+
+def test_per_file_takes_at_most_so_many_from_each_file(make):
+    col = make()
+    fill(col)
+    names = [f"recipe{f}.md" for f in (2, 6, 9)]
+    for per_file, k in ((1, 3), (2, 5), (3, 30), (40, 10)):
+        want = []
+        for name in names:
+            want += nearest(col.read_chunks(name), "when to stir", per_file)
+        want = sorted(want, key=lambda x: x[1])[:k]
+        got = col.search_in_files("when to stir", names, k, per_file=per_file)
+        assert sorted(h.chunk_id for h in got) == sorted(i for i, _ in want)
+        assert [h.score for h in got] == sorted(h.score for h in got)
+        assert max(sum(h.filename == n for h in got) for n in names) <= per_file
 
 
 def test_after_additions_deletions_and_optimize(make):
@@ -91,7 +104,7 @@ def test_after_additions_deletions_and_optimize(make):
         ids = [c.chunk_id for c in left]
         same(col.search_among("when to stir", gone + ids + ids + ["ch_unknown"], 30), nearest(left, "when to stir", 30))
         assert col.search_among("when to stir", gone) == []
-        same(col.search_in_file("when to stir", "recipe7.md", 9), nearest(col.read_chunks("recipe7.md"), "when to stir", 9))
+        same(col.search_in_files("when to stir", "recipe7.md", 9), nearest(col.read_chunks("recipe7.md"), "when to stir", 9))
 
     check()
     assert col.optimize(force=True)
@@ -153,5 +166,5 @@ def test_a_collection_made_with_the_filename_in_the_distance(make, tmp_path, mon
     assert set(settings(tmp_path, "old").values()) == {1.0}
     for f in (0, 4, 5):
         chunks = col.read_chunks(f"recipe{f}.md")
-        same(col.search_in_file("when to stir", f"recipe{f}.md", k=20), nearest(chunks, "when to stir", 20))
+        same(col.search_in_files("when to stir", f"recipe{f}.md", k=20), nearest(chunks, "when to stir", 20))
     assert col.search("when to stir", 5)

@@ -51,7 +51,7 @@ def _works(col) -> None:
     assert len(col.read_chunks("f07.txt")) == 1
     hits = col.search("Document 13", k=40)
     assert {h.filename for h in hits} == set(DOCS)  # every shard answers
-    assert col.search_in_file("topic", "f21.txt", k=1)[0].filename == "f21.txt"
+    assert col.search_in_files("topic", "f21.txt", k=1)[0].filename == "f21.txt"
 
 
 def test_a_new_collection_is_built_with_the_configured_shards(tmp_path, monkeypatch):

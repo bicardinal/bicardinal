@@ -73,7 +73,7 @@ def test_search_skips_an_unindexed_file_and_scoped_search_refuses_it(store):
     _add_both(col)
     assert {h.filename for h in col.search("sodium salt herbs", k=5)} == {"notes.md"}
     with pytest.raises(DocumentNotIndexed):
-        col.search_in_file("sodium", "manual.json")
+        col.search_in_files("sodium", "manual.json")
     with pytest.raises(DocumentNotIndexed):
         col.search_in_files("sodium", ["notes.md", "manual.json"])
     assert col.most_similar_files("shipping", k=5)[0].filename == "notes.md"

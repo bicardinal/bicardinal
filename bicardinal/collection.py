@@ -266,8 +266,8 @@ class Collection:
         """Embed a query once so it can be reused across several searches.
 
         The returned vector is already fused when ``dual_encoding`` is on, so it
-        can be passed straight back to ``search``, ``search_in_file``,
-        ``search_in_files`` or ``most_similar_files`` in place of the string.
+        can be passed straight back to ``search``, ``search_in_files`` or
+        ``most_similar_files`` in place of the string.
         """
         qvec = self._embedder.embed_query(query)
         self._usage = self._usage + self._embedder.pop_usage()  # queries bill too
@@ -592,36 +592,6 @@ class Collection:
         k = k if k is not None else self._config.default_k
         return self._project(self._index.search_among(self._embed_query(query, fusion_weight), chunk_ids, k))
 
-    def _file_hits(self, qvec: np.ndarray, filename: str, k: int) -> list[SearchHit]:
-        return self._project(
-            self._index.search_among(
-                qvec, self._catalog.get_ids(filename), k, threshold=self._config.file_scope_threshold
-            )
-        )
-
-    def search_in_file(
-        self,
-        query: str | np.ndarray,
-        filename: str,
-        k: int | None = None,
-        *,
-        n_jobs: int | None = None,
-        efs: int | None = None,
-        exact: bool = True,
-        fusion_weight: float | None = None,
-    ) -> list[SearchHit]:
-        """The ``k`` chunks of one file nearest to ``query``. Every chunk of
-        it is compared, so none is missed; ``n_jobs``, ``efs`` and ``exact``
-        are accepted from earlier versions and change nothing."""
-        if not self._catalog.has_file(filename):
-            raise DocumentNotFound(filename)
-        if not self._indexed(filename):
-            raise DocumentNotIndexed(filename)
-        if not self._has_index():
-            return []
-        k = k if k is not None else self._config.default_k
-        return self._file_hits(self._embed_query(query, fusion_weight), filename, k)
-
     def _check_searchable(self, filenames: list[str]) -> None:
         missing = [f for f in filenames if not self._catalog.has_file(f)]
         if missing:
@@ -633,29 +603,35 @@ class Collection:
     def search_in_files(
         self,
         query: str | np.ndarray,
-        filenames: list[str],
+        filenames: list[str] | str,
         k: int | None = None,
         *,
-        n_jobs: int | None = None,
-        efs: int | None = None,
-        exact: bool = True,
+        per_file: int | None = None,
         fusion_weight: float | None = None,
-    ) -> dict[str, list[SearchHit]]:
-        """Top-k per file for several files, embedding the query only once.
+    ) -> list[SearchHit]:
+        """The ``k`` chunks nearest to ``query`` among the chunks of
+        ``filenames``, best first; a single name searches one file. Every chunk
+        of them is compared, so none is missed. ``per_file`` takes at most that
+        many from any one file; None sets no limit.
 
-        Returns ``{filename: hits}`` in the order given. Every name is checked
-        before any search runs, so an unknown file fails the whole call.
-        Each file is searched as ``search_in_file`` does it.
-        """
-        self._check_searchable(filenames)
-        if not self._has_index():
-            return {f: [] for f in dict.fromkeys(filenames)}
+        Every name is checked before the query is embedded, so an unknown or
+        unindexed file fails the whole call; a name given twice counts once."""
+        if per_file is not None and (isinstance(per_file, bool) or not isinstance(per_file, int) or per_file < 1):
+            raise ValueError("per_file must be a whole number from 1, or None for no limit")
+        names = list(dict.fromkeys([filenames] if isinstance(filenames, str) else filenames))
+        self._check_searchable(names)
+        if not names or not self._has_index():
+            return []
         k = k if k is not None else self._config.default_k
         qvec = self._embed_query(query, fusion_weight)
-        return {
-            f: self._file_hits(qvec, f, k)
-            for f in dict.fromkeys(filenames)  # de-duplicate, keep order
-        }
+        limit = self._config.file_scope_threshold
+        if per_file is None or per_file >= k:
+            ids = [i for f in names for i in self._catalog.get_ids(f)]
+            return self._project(self._index.search_among(qvec, ids, k, threshold=limit))
+        found = []
+        for f in names:
+            found += self._index.search_among(qvec, self._catalog.get_ids(f), per_file, threshold=limit)
+        return self._project(sorted(found, key=lambda hit: hit[1])[:k])
 
     def most_similar_files(
         self,

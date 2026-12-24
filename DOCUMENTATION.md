@@ -149,7 +149,7 @@ single collection. A store can hold many collections.
 1. `init(mode)` opens the collection for adding files.
 2. `ingest(...)` adds one file. Call it once per file.
 3. `finalize()` builds the index so the collection can be searched.
-4. `search(...)`, `search_in_file(...)`, and `most_similar_files(...)` query it.
+4. `search(...)`, `search_in_files(...)`, and `most_similar_files(...)` query it.
 5. `close()` releases resources.
 
 Everything is written to disk under the store directory, so a collection can be
@@ -158,7 +158,7 @@ reopened later with `store.open(name)`.
 **Searchable and read-only files.** A file added normally is indexed: it can
 be found by meaning with `search` and read exactly with `read`, `grep` and
 `query`. A file added with `ingest(..., index=False)` is read-only: it can be
-read the same ways, but `search` does not see it, and `search_in_file` raises
+read the same ways, but `search` does not see it, and `search_in_files` raises
 `DocumentNotIndexed` for it. `documents()` tells you which file is which.
 
 **Scores.** A score is a distance. Smaller means closer to the query. Results are
@@ -216,21 +216,19 @@ Use this when you already know which file you care about and want the most
 relevant passages inside it.
 
 ```python
-for hit in col.search_in_file("payment terms", "contract.pdf", k=5):
+for hit in col.search_in_files("payment terms", "contract.pdf", k=5):
     print(hit.chunk_index, hit.raw_text[:120])
 ```
 
 ### Search within several documents
 
-To scope one query to a handful of files, use `search_in_files`. It embeds the
-query once and searches each file, so it costs one embedding rather than one
-per file.
+The same method takes a list of files. It embeds the query once and returns the
+best chunks among all of them; `per_file` keeps any one file from filling the list.
 
 ```python
-hits = col.search_in_files("payment terms", ["contract.pdf", "addendum.docx"], k=5)
-for filename, file_hits in hits.items():
-    for hit in file_hits:
-        print(filename, hit.chunk_index, hit.raw_text[:120])
+hits = col.search_in_files("payment terms", ["contract.pdf", "addendum.docx"], k=5, per_file=3)
+for hit in hits:
+    print(hit.filename, hit.chunk_index, hit.raw_text[:120])
 ```
 
 If you run many searches with the same query, embed it yourself and pass the
@@ -239,7 +237,7 @@ vector in place of the string. Every search method accepts either.
 ```python
 vec = col.embed_query("payment terms")
 col.search(vec, k=5)
-col.search_in_file(vec, "contract.pdf", k=5)
+col.search_in_files(vec, "contract.pdf", k=5)
 col.most_similar_files(vec, k=3)
 ```
 
@@ -982,47 +980,29 @@ once. With no IDs the result is empty and nothing is embedded. The time grows
 with the number of chunks: a few milliseconds for ten thousand. For most of a
 large collection, `search` is faster.
 
-#### search_in_file
-
-```python
-search_in_file(query, filename, k=None, *, n_jobs=None, efs=None, exact=True, fusion_weight=None) -> list[SearchHit]
-```
-
-Search only within one file. Every chunk of it is compared with the query, as in
-[`search_among`](#search_among), so nothing in the file is missed.
-
-| Parameter | Type | Default | Description |
-| --- | --- | --- | --- |
-| `query` | str or ndarray | required | The text to search for, or a vector from [`embed_query`](#embed_query). |
-| `filename` | str | required | The file to search inside. |
-| `k` | int or None | `None` | Maximum number of results. Falls back to `Config.default_k`. |
-| `n_jobs`, `efs`, `exact` | | | Accepted from earlier versions. They change nothing. |
-| `fusion_weight` | float or None | `None` | Only used on dual-encoded collections. Weight on the description half for this query. Falls back to `Config.fusion_weight`. |
-
-Returns a list of [`SearchHit`](#searchhit). Raises `DocumentNotFound` if the
-file is not in the collection, and `DocumentNotIndexed` if it was added
-without indexing.
-
 #### search_in_files
 
 ```python
-search_in_files(query, filenames, k=None, *, n_jobs=None, efs=None, exact=True, fusion_weight=None) -> dict[str, list[SearchHit]]
+search_in_files(query, filenames, k=None, *, per_file=None, fusion_weight=None) -> list[SearchHit]
 ```
 
-Search within several files with one query embedding. Each file gets its own
-top-`k`, as if `search_in_file` had been called for it.
+Search only within the given files: the best `k` chunks among all of their
+chunks, best first. Every chunk of them is compared with the query, as in
+[`search_among`](#search_among), so nothing is missed. The query is embedded
+once, whatever the number of files.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `query` | str or ndarray | required | The text to search for, or a vector from [`embed_query`](#embed_query). |
-| `filenames` | list[str] | required | The files to search inside. Duplicates are searched once. |
-| `k` | int or None | `None` | Maximum number of results per file. Falls back to `Config.default_k`. |
-| `n_jobs`, `efs`, `exact` | | | Accepted from earlier versions. They change nothing. |
+| `filenames` | list[str] or str | required | The files to search inside; one name searches one file. Duplicates are searched once. |
+| `k` | int or None | `None` | Maximum number of results in all. Falls back to `Config.default_k`. |
+| `per_file` | int or None | `None` | At most this many results from any one file. `None` sets no limit. |
 | `fusion_weight` | float or None | `None` | Only used on dual-encoded collections. Ignored when `query` is a vector. |
 
-Returns a dict mapping each filename to its list of [`SearchHit`](#searchhit),
-in the order the names were given. Raises `DocumentNotFound`, naming every
-missing file, before any search runs.
+Returns a list of [`SearchHit`](#searchhit). Every name is checked before the
+query is embedded: `DocumentNotFound` names every missing file, and
+`DocumentNotIndexed` every file added without indexing. To get the best `k` of
+each file, pass `k = k * len(filenames)` and `per_file = k`.
 
 #### search_keywords
 
@@ -1361,7 +1341,7 @@ Returned by `ingest`.
 
 #### SearchHit
 
-Returned by `search`, `search_among`, `search_in_file`, `search_in_files` and `search_keywords`, and held inside `FileHit`.
+Returned by `search`, `search_among`, `search_in_files` and `search_keywords`, and held inside `FileHit`.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -1561,7 +1541,7 @@ store = Bicardinal("./data", config=config)
 
 `shard_count` is fixed when the collection is created, so choose it before you
 start adding files. `n_jobs` can be changed at any time, including per call to
-`search`, `search_among`, `search_in_file`, `search_in_files`, and `most_similar_files`.
+`search` and `most_similar_files`.
 
 
 ## Dual encoding
