@@ -115,13 +115,20 @@ class VoyageAIEmbedder(Embedder):
         self._output_dimension = output_dimension
         self._batch_size = max(1, min(batch_size, self._MAX_BATCH))
         self._normalize = normalize
+        if not output_dimension:
+            raise ValueError("a Voyage embedder needs embed_output_dimension (256, 512, 1024 or 2048)")
+        if not getattr(self._client, "api_key", True):
+            raise ValueError("no Voyage API key: pass voyage_api_key or set VOYAGE_API_KEY")
         self.dim = output_dimension
-        self._usage = Usage()
-        self._usage_lock = threading.Lock()  # one embedder is shared by collections
+        # One embedder is shared by every collection open on an engine, used
+        # from several threads at once. Usage is kept per thread: a caller
+        # embeds, then pops on the same thread, and gets its own calls' usage,
+        # not another handle's that embedded in between.
+        self._local = threading.local()
 
     def pop_usage(self) -> Usage:
-        with self._usage_lock:
-            usage, self._usage = self._usage, Usage()
+        usage = getattr(self._local, "usage", None) or Usage()
+        self._local.usage = Usage()
         return usage
 
     def _embed(self, texts: list[str], input_type: str) -> np.ndarray:
@@ -139,12 +146,11 @@ class VoyageAIEmbedder(Embedder):
             rows.extend(result.embeddings)
             # Voyage bills per token; truncation means the request's own count
             # is the billed one, not whatever we sent.
-            with self._usage_lock:
-                self._usage = self._usage + embedding_usage(
-                    model=self._model,
-                    operation=f"embed_{input_type}",
-                    tokens=int(getattr(result, "total_tokens", 0) or 0),
-                )
+            self._local.usage = (getattr(self._local, "usage", None) or Usage()) + embedding_usage(
+                model=self._model,
+                operation=f"embed_{input_type}",
+                tokens=int(getattr(result, "total_tokens", 0) or 0),
+            )
         vectors = np.asarray(rows, dtype=np.float32)
         return normalized(vectors) if self._normalize else vectors
 

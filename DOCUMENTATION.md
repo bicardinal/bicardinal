@@ -533,6 +533,35 @@ When `embed_provider` is `"voyage"` you must set `embed_model` to a Voyage model
 and set `embed_output_dimension`. Leaving `embed_model` at the default raises a
 `ValueError`.
 
+### Collections with their own settings
+
+A collection keeps the settings it was built with in its `embedding.json`: the
+embedding provider, model, output dimension and prompts, `dual_encoding`,
+`chunking`, `chunk_size`, `overlap` and `keywords` (the names are in
+`bicardinal.RECORDED`). `open` uses them over the store's config, so one store
+holds collections built in different ways:
+
+```python
+store = Bicardinal("./data", voyage_api_key="...")  # its own model is local
+col = store.create(
+    "library",
+    embed_provider="voyage",
+    embed_model="voyage-4-large",
+    embed_output_dimension=2048,
+    chunking="passages",
+    keywords=True,
+)
+...
+store.open("library")       # Voyage, passages and keywords again
+store.settings("library")   # what it was built with
+```
+
+Each model is loaded or connected once and shared by every collection that
+uses it. A collection whose model cannot run here, because the store has no
+key for its provider or the model will not load, raises `EmbedderUnavailable`
+on `open`. Usage stays with the collection handle that made the call, also
+when several handles share one model from different threads.
+
 ## Reading documents
 
 Every file is kept as a readable document: a tree of plain JSON values, made
@@ -771,8 +800,9 @@ Methods:
 
 | Method | Returns | Description |
 | --- | --- | --- |
-| `create(name)` | Collection | Create a new collection. Raises `CollectionExists` if the name is taken. |
-| `open(name)` | Collection | Open an existing collection. Raises `CollectionNotFound` if it does not exist. |
+| `create(name, **settings)` | Collection | Create a new collection, built with the store's config or with any of `RECORDED` given over it. Raises `CollectionExists` if the name is taken, `ValueError` for a setting not in `RECORDED`. |
+| `open(name)` | Collection | Open an existing collection with the settings it was built with. Raises `CollectionNotFound` if it does not exist, `EmbedderUnavailable` if its model cannot run here, `SettingsMismatch` if it was built before its settings were kept. |
+| `settings(name)` | dict | The settings a collection was built with, without opening it. |
 | `list()` | list of str | Names of existing collections, sorted. |
 | `delete(name)` | None | Remove a collection and its files. Raises `CollectionNotFound` if it does not exist. |
 | `destroy()` | None | Remove every collection in the store. |
@@ -1545,7 +1575,9 @@ handle any library error.
 | `DuplicateDocument` | A file with this name already exists in the collection. |
 | `DocumentNotFound` | No file with this name exists in the collection. |
 | `DocumentNotIndexed` | The file was added without indexing, so it cannot be searched by meaning. It can still be read. |
-| `EmbeddingModelMismatch` | The collection was made with another embedding model. Only the last part of the name is compared, so a local copy of the same model opens it. Collections made by earlier versions carry no name and are not checked. |
+| `EmbeddingModelMismatch` | The collection was made with another embedding model. Only the last part of the name is compared, so a local copy of the same model opens it. |
+| `SettingsMismatch` | A subclass of `EmbeddingModelMismatch`: the collection was built with other settings of `RECORDED` than the config it is opened with, or by a version before 0.3.0, which kept only the model's name. Such a collection is built again. |
+| `EmbedderUnavailable` | The collection's embedding model cannot run here: no key for its provider, or the model would not load. |
 | `DocumentNotReadable` | The file has no readable document: it was added with `ingest_prepared` and no `document`. |
 | `QueryError` | A `grep` pattern or a `query` expression did not compile, failed, ran too long or used too much memory. Its message is meant to be shown to whoever wrote it. |
 | `UnsupportedFileType` | The detected file type has no extractor. |

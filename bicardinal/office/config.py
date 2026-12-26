@@ -73,3 +73,22 @@ class Config:
     default_k: int = 10
     file_scope_threshold: float = 2.0
     n_jobs: int = 1  # parallel shard search; raise it when shard_count > 1
+
+
+# What a collection is built with, kept in its embedding.json when it is
+# created. Bicardinal.open opens a collection with these over the engine's own
+# config, and Collection refuses a config that differs in any of them: its
+# vectors, or where its chunks were cut, would not match the new ones.
+# fusion_weight is not here: it only weighs a query, and each search can set it.
+RECORDED = (
+    "embed_provider",
+    "embed_model",
+    "embed_output_dimension",
+    "embed_doc_prompt",
+    "embed_query_prompt",
+    "dual_encoding",
+    "chunking",
+    "chunk_size",
+    "overlap",
+    "keywords",
+)

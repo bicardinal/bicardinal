@@ -12,6 +12,7 @@ from brinicle import KeywordIndex
 from . import reader
 from .reader import check_document
 from .extractors.router import Router
+from .office.config import RECORDED
 from .office.config import Config
 from .office.exceptions import EmbeddingModelMismatch
 from .office.exceptions import DocumentNotFound
@@ -20,6 +21,7 @@ from .office.exceptions import DocumentNotReadable
 from .office.exceptions import DuplicateDocument
 from .office.exceptions import ExtractionError
 from .office.exceptions import KeywordsNotEnabled
+from .office.exceptions import SettingsMismatch
 from .office.pipeline import IngestOutput
 from .office.pipeline import ProgressFn
 from .office.pipeline import build_chunks
@@ -65,19 +67,48 @@ class CollectionStatus:
     filenames: list[str]
 
 
-def _check_model(record: Path, model: str, is_new: bool) -> None:
-    """Keep the name of the embedding model with a new collection, and refuse
-    to open one under another. A collection from before names were kept has
-    none, and opens as it did."""
+def recorded(config: Config) -> dict:
+    """What embedding.json keeps of a config: the settings a collection is
+    built with (office.config.RECORDED)."""
+    return {name: getattr(config, name) for name in RECORDED}
+
+
+def read_record(path: Path) -> dict:
+    """The settings a collection was built with, from its embedding.json.
+    A collection made before they were all kept is refused: it is built
+    again."""
+    record = path / "embedding.json"
+    kept = json.loads(record.read_text(encoding="utf-8")) if record.exists() else {}
+    missing = [name for name in RECORDED if name not in kept]
+    if missing:
+        raise SettingsMismatch(
+            f"{path.name!r} was built by a bicardinal that did not record its settings"
+            f" ({', '.join(missing)}); build it again"
+        )
+    return {name: kept[name] for name in RECORDED}
+
+
+def _check_settings(path: Path, config: Config, is_new: bool) -> None:
+    """Keep the settings of a new collection, and refuse to open one under
+    others."""
+    record = path / "embedding.json"
     if is_new:
-        record.write_text(json.dumps({"model": model}), encoding="utf-8")
-    elif record.exists():
-        made_with = json.loads(record.read_text(encoding="utf-8"))["model"]
-        # The same model can be a folder here and "owner/name" elsewhere.
-        if Path(made_with).name != Path(model).name:
-            raise EmbeddingModelMismatch(
-                f"{record.parent.name!r} was made with {made_with!r} and cannot be searched with {model!r}"
-            )
+        record.write_text(json.dumps(recorded(config), indent=1), encoding="utf-8")
+        return
+    kept, given = read_record(path), recorded(config)
+    # The same model can be a folder here and "owner/name" elsewhere.
+    if Path(kept["embed_model"]).name != Path(given["embed_model"]).name:
+        raise EmbeddingModelMismatch(
+            f"{path.name!r} was made with {kept['embed_model']!r} and cannot be searched"
+            f" with {given['embed_model']!r}"
+        )
+    differ = [
+        f"{name} {kept[name]!r}, not {given[name]!r}"
+        for name in RECORDED
+        if name != "embed_model" and kept[name] != given[name]
+    ]
+    if differ:
+        raise SettingsMismatch(f"{path.name!r} was built with " + "; ".join(differ))
 
 
 def _index_shards(path: Path) -> int | None:
@@ -170,7 +201,7 @@ class Collection:
         self._path = Path(path)
         self._path.mkdir(parents=True, exist_ok=True)
         is_new = not any(self._path.iterdir())
-        _check_model(self._path / "embedding.json", config.embed_model, is_new)
+        _check_settings(self._path, config, is_new)
         self._config = config
         self._embedder = embedder
         self._summarizer = summarizer

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import shutil
+import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 from mistralai.client import Mistral
@@ -9,6 +11,7 @@ from openai import OpenAI
 
 from .collection import Collection
 from .collection import CollectionStatus
+from .collection import read_record
 from .extractors.audio import AudioExtractor
 from .extractors.base import ExtractBatch
 from .extractors.base import join_documents
@@ -19,6 +22,7 @@ from .extractors.router import Router
 from .extractors.sheet import SheetExtractor
 from .extractors.text import TextExtractor
 from .office.config import DEFAULT_EMBED_MODEL
+from .office.config import RECORDED
 from .office.config import Config
 from .office.exceptions import BicardinalError
 from .office.exceptions import CollectionExists
@@ -30,6 +34,8 @@ from .office.exceptions import DuplicateDocument
 from .office.exceptions import EmptyFile
 from .office.exceptions import ExtractionError
 from .office.exceptions import EmbeddingModelMismatch
+from .office.exceptions import EmbedderUnavailable
+from .office.exceptions import SettingsMismatch
 from .office.exceptions import KeywordsNotEnabled
 from .office.exceptions import QueryError
 from .office.exceptions import UnsupportedFileType
@@ -49,6 +55,7 @@ from .office.types import Chunk
 from .office.types import Span
 from .office.types import Usage
 from .reader import ReadResult
+from .services.embedder import Embedder
 from .services.embedder import make_embedder
 from .services.passages import Passage
 from .services.summarizer import Summarizer
@@ -75,24 +82,12 @@ class Bicardinal:
         )  # shared across summarizer/image/audio
         mistral_client = Mistral(api_key=mistral_api_key)
 
-        if (
-            self._config.embed_provider == "voyage"
-            and self._config.embed_model == DEFAULT_EMBED_MODEL
-        ):
-            raise ValueError(
-                "embed_provider='voyage' requires embed_model to be a Voyage model "
-                "(e.g. 'voyage-4'); it is still the sentence-transformers default."
-            )
-        self._embedder = make_embedder(
-            provider=self._config.embed_provider,
-            model=self._config.embed_model,
-            api_key=voyage_api_key,
-            batch_size=self._config.embed_batch_size,
-            output_dimension=self._config.embed_output_dimension,
-            device=self._config.embed_device,
-            doc_prompt=self._config.embed_doc_prompt,
-            query_prompt=self._config.embed_query_prompt,
-        )
+        self._voyage_api_key = voyage_api_key
+        # Embedders by what makes them differ, built once and shared by every
+        # collection that needs the same one; the engine's own is built now.
+        self._embedders: dict[tuple, Embedder] = {}
+        self._embedders_lock = threading.Lock()
+        self._embedder = self._embedder_for(self._config)
 
         self._summarizer = Summarizer(
             openai_client,
@@ -126,14 +121,66 @@ class Bicardinal:
             )
         return self._root / name
 
-    def _build_collection(self, path: Path) -> Collection:
+    def _embedder_for(self, config: Config) -> Embedder:
+        """The embedder a config names, made the first time it is asked for.
+        A model that cannot run here (no key for its provider, or it will
+        not load) raises EmbedderUnavailable."""
+        if config.embed_provider == "voyage" and config.embed_model == DEFAULT_EMBED_MODEL:
+            raise ValueError(
+                "embed_provider='voyage' requires embed_model to be a Voyage model "
+                "(e.g. 'voyage-4'); it is still the sentence-transformers default."
+            )
+        key = (
+            config.embed_provider,
+            config.embed_model,
+            config.embed_output_dimension,
+            config.embed_doc_prompt,
+            config.embed_query_prompt,
+        )
+        with self._embedders_lock:
+            if key not in self._embedders:
+                try:
+                    self._embedders[key] = make_embedder(
+                        provider=config.embed_provider,
+                        model=config.embed_model,
+                        api_key=self._voyage_api_key,
+                        batch_size=self._config.embed_batch_size,
+                        output_dimension=config.embed_output_dimension,
+                        device=self._config.embed_device,
+                        doc_prompt=config.embed_doc_prompt,
+                        query_prompt=config.embed_query_prompt,
+                    )
+                except Exception as e:
+                    raise EmbedderUnavailable(
+                        f"{config.embed_provider} model {config.embed_model!r} cannot run here: {e}"
+                    ) from e
+            return self._embedders[key]
+
+    def _config_with(self, settings: dict) -> Config:
+        unknown = sorted(set(settings) - set(RECORDED))
+        if unknown:
+            raise ValueError(
+                f"not settings a collection is built with: {', '.join(unknown)};"
+                f" those are {', '.join(RECORDED)}"
+            )
+        return replace(self._config, **settings)
+
+    def _build_collection(self, path: Path, config: Config) -> Collection:
         return Collection(
             path,
-            config=self._config,
-            embedder=self._embedder,
+            config=config,
+            embedder=self._embedder_for(config),
             summarizer=self._summarizer,
             router=self._router,
         )
+
+    def settings(self, name: str) -> dict:
+        """The settings a collection was built with (office.config.RECORDED),
+        so a caller can see what opening it needs before it does."""
+        path = self._collection_path(name)
+        if not self._is_collection(path):
+            raise CollectionNotFound(name)
+        return read_record(path)
 
     def _is_collection(self, path: Path) -> bool:
         return path.is_dir() and any(path.iterdir())  # exists, and has store files
@@ -175,19 +222,26 @@ class Bicardinal:
         result = self._router.extract(data)
         return "\n\n".join(seg for seg in result.segments if seg)
 
-    def create(self, name: str) -> Collection:
+    def create(self, name: str, **settings) -> Collection:
+        """A new, empty collection, built with the engine's config, or with
+        ``settings`` over it: any of office.config.RECORDED, such as
+        ``embed_provider="voyage", embed_model="voyage-4-large",
+        embed_output_dimension=2048`` or ``chunking="passages"``. They are
+        kept with the collection, and ``open`` uses them again."""
         path = self._collection_path(name)
         if path.exists():
             raise CollectionExists(name)
-        return self._build_collection(
-            path
-        )  # Collection.__init__ mkdirs + inits empty stores
+        return self._build_collection(path, self._config_with(settings))
 
     def open(self, name: str) -> Collection:
+        """An existing collection, with the settings it was built with over
+        the engine's config, and the embedder they name. A collection whose
+        model cannot run here raises EmbedderUnavailable; one built before
+        its settings were kept raises SettingsMismatch."""
         path = self._collection_path(name)
         if not self._is_collection(path):
             raise CollectionNotFound(name)
-        return self._build_collection(path)
+        return self._build_collection(path, self._config_with(read_record(path)))
 
     def list(self) -> list[str]:
         return sorted(p.name for p in self._root.iterdir() if self._is_collection(p))
@@ -197,7 +251,7 @@ class Bicardinal:
         if not self._is_collection(path):
             raise CollectionNotFound(name)
         try:
-            col = self._build_collection(path) # when the config changes, we cannot open the index, raises an error.
+            col = self.open(name)  # one that cannot be opened is removed as files
         except Exception:
             shutil.rmtree(path, ignore_errors=True)
             return
@@ -222,6 +276,9 @@ __all__ = [
     "QueryError",
     "KeywordsNotEnabled",
     "EmbeddingModelMismatch",
+    "SettingsMismatch",
+    "EmbedderUnavailable",
+    "RECORDED",
     "Passage",
     "Collection",
     "Config",

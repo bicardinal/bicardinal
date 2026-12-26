@@ -5,6 +5,7 @@ from bicardinal.collection import Collection
 from bicardinal.office.config import Config
 from bicardinal.office.exceptions import DuplicateDocument
 from bicardinal.office.exceptions import EmbeddingModelMismatch
+from bicardinal.office.exceptions import SettingsMismatch
 from bicardinal.office.types import Usage
 
 DIM = 16
@@ -168,8 +169,17 @@ def test_the_embedding_model_is_kept_with_the_collection(make):
         make(embed_model="intfloat/other-model")
 
 
-def test_a_collection_without_a_recorded_model_still_opens(make, tmp_path):
+def test_a_collection_without_recorded_settings_is_refused(make, tmp_path):
     add(make(embed_model="intfloat/some-model"), "soup")
-    (tmp_path / "c" / "embedding.json").unlink()
-    assert make(embed_model="intfloat/other-model").status().n_files == 1
-    assert not (tmp_path / "c" / "embedding.json").exists()
+    (tmp_path / "c" / "embedding.json").write_text('{"model": "intfloat/some-model"}')
+    with pytest.raises(SettingsMismatch, match="build it again"):
+        make(embed_model="intfloat/some-model")
+
+
+def test_other_settings_than_the_recorded_ones_are_refused(make):
+    add(make(), "soup")
+    with pytest.raises(SettingsMismatch, match="dual_encoding False, not True"):
+        make(dual_encoding=True)
+    assert make(fusion_weight=0.2).status().n_files == 1  # a query weight only
+
+

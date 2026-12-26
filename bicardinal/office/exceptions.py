@@ -65,6 +65,19 @@ class EmbeddingModelMismatch(BicardinalError):
     is opened with, so its vectors and the queries' would not compare."""
 
 
+class SettingsMismatch(EmbeddingModelMismatch):
+    """The collection was built with other settings than the ones it is opened
+    with (chunking, dual encoding, keywords, prompts, output dimension), or
+    with a bicardinal that did not record them; such a collection is built
+    again."""
+
+
+class EmbedderUnavailable(BicardinalError):
+    """The embedding model a collection was built with cannot run here: its
+    provider needs a key the engine was not given, or the model would not
+    load."""
+
+
 class KeywordsNotEnabled(BicardinalError):
     """The collection was created without a keyword index: ``keywords`` was
     off in the config."""
